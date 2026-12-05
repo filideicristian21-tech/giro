@@ -11,5 +11,5 @@
  * Guida completa: mappa/SETUP.md
  */
 window.GIRO_MAPPE = {
-  tomtomKey: ""
+  tomtomKey: "pXjqVwfN9ieQrUZgMpzfDEMNspTkHONu"
 };
