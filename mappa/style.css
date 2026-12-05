@@ -185,3 +185,32 @@ body[data-view="route"] .report-fab { display: none; }
   body[data-view="route"] .modes { margin: 2px 0 8px; }
   body[data-view="route"] .mode { height: 36px; }
 }
+
+/* ---------- Funzioni intelligenti ---------- */
+.emo { font-size: 16px; line-height: 1; }
+.res-ico.emo { font-size: 18px; color: inherit; }
+.smart-chips { margin: 0 0 10px; }
+.smart-chips .chip { padding: 7px 12px; font-size: 13px; font-weight: 600; }
+.wx-line { font-size: 13px; color: var(--muted); margin: -4px 0 10px; line-height: 1.4; }
+.wx-line:empty { display: none; }
+.wx-line.center { text-align: center; margin: 6px 0 0; }
+.wx-line b { color: var(--text); }
+.wx-tip { color: #b06000; font-weight: 600; margin-top: 2px; }
+.poi-mk { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 17px; background: #fff; border: 2px solid var(--blue); box-shadow: 0 1px 5px rgba(0,0,0,.35); padding: 0; }
+#micBtn.listening { color: #fff; background: var(--red); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 8px rgba(217,48,37,.18); } }
+.when { margin: 6px 0 8px; }
+.when-row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 12px; }
+.when-row.best { background: #e6f4ea; }
+.when-t { width: 44px; font-weight: 700; font-size: 14px; flex: none; font-variant-numeric: tabular-nums; }
+.when-bar { flex: 1; height: 10px; border-radius: 5px; background: var(--chip); overflow: hidden; }
+.when-bar i { display: block; height: 100%; border-radius: 5px; background: var(--green); }
+.when-bar i.mid { background: var(--orange); }
+.when-bar i.bad { background: var(--red); }
+.when-d { width: 92px; text-align: right; font-weight: 700; font-size: 14px; flex: none; white-space: nowrap; }
+.when-d small { display: block; font-weight: 400; color: var(--muted); font-size: 11px; }
+.when-skel { height: 180px; border-radius: 12px; background: linear-gradient(90deg, var(--chip), #fafafa, var(--chip)); background-size: 200% 100%; animation: sk 1.2s linear infinite; margin-bottom: 8px; }
+@keyframes sk { to { background-position: -200% 0; } }
+.nav-bottom .round-btn { width: 44px; height: 44px; }
+@media (max-width: 380px) { .nav-bottom { gap: 8px; } .nav-bottom .round-btn { width: 40px; height: 40px; } .nav-eta-big { font-size: 21px; } }
+@media (prefers-reduced-motion: reduce) { #micBtn.listening, .when-skel { animation: none; } }

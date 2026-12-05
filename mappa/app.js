@@ -107,6 +107,11 @@ const state = {
   nav: null,
   follow: true,
   view: "home",
+  stop: null,         // tappa intermedia { name, sub, lon, lat, e }
+  stopDone: false,
+  list: null,         // elenco "vicino a te" / "lungo il percorso" / "parcheggi"
+  wxTip: "",          // consiglio meteo per l'arrivo
+  carSaved: false,
 };
 
 /* =========================================================
@@ -306,6 +311,7 @@ const ICON_CLOCK = `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><pat
 const ICON_HOME = `<svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>`;
 const ICON_WORK = `<svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`;
 const ICON_STAR = `<svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.2L12 17.4l-5.6 2.9 1.1-6.2L3 9.7l6.2-.9z"/></svg>`;
+const ICON_CAR = `<svg viewBox="0 0 24 24"><path d="M5 17h14v-5l-2-5H7l-2 5z"/><circle cx="7.5" cy="17" r="1.8"/><circle cx="16.5" cy="17" r="1.8"/><path d="M5 12h14"/></svg>`;
 
 function biasPoint() {
   if (state.me) return [state.me.lon, state.me.lat];
@@ -460,17 +466,26 @@ function renderSheet() {
   else if (v === "route") body.innerHTML = routeHTML();
   else if (v === "nav") body.innerHTML = navHTML();
   else if (v === "arrived") body.innerHTML = arrivedHTML();
+  else if (v === "list") body.innerHTML = listHTML();
+  afterRender(v);
 }
 function homeHTML() {
   const pl = LS.get("gm.places", {});
   const fav = LS.get("gm.fav", []);
   const recent = LS.get("gm.recent", []).slice(0, 4);
   const here = state.me ? [state.me.lon, state.me.lat] : null;
+  const car = LS.get("gm.car", null);
   return `
     <div class="chips">
-      <button class="chip" data-act="go-casa">${ICON_HOME}<b>Casa</b>${pl.casa && here ? `<span style="color:var(--muted)">${fmtDist(haversine(here, [pl.casa.lon, pl.casa.lat]))}</span>` : pl.casa ? "" : `<span style="color:var(--muted)">Imposta</span>`}</button>
-      <button class="chip" data-act="go-lavoro">${ICON_WORK}<b>Lavoro</b>${pl.lavoro && here ? `<span style="color:var(--muted)">${fmtDist(haversine(here, [pl.lavoro.lon, pl.lavoro.lat]))}</span>` : pl.lavoro ? "" : `<span style="color:var(--muted)">Imposta</span>`}</button>
+      <button class="chip" data-act="go-casa">${ICON_HOME}<b>Casa</b>${pl.casa && here ? `<span data-eta="casa" style="color:var(--muted)">${fmtDist(haversine(here, [pl.casa.lon, pl.casa.lat]))}</span>` : pl.casa ? "" : `<span style="color:var(--muted)">Imposta</span>`}</button>
+      <button class="chip" data-act="go-lavoro">${ICON_WORK}<b>Lavoro</b>${pl.lavoro && here ? `<span data-eta="lavoro" style="color:var(--muted)">${fmtDist(haversine(here, [pl.lavoro.lon, pl.lavoro.lat]))}</span>` : pl.lavoro ? "" : `<span style="color:var(--muted)">Imposta</span>`}</button>
+      ${car ? `<button class="chip" data-act="car">${ICON_CAR}<b>Auto</b>${here ? `<span style="color:var(--muted)">${fmtDist(haversine(here, [car.lon, car.lat]))}</span>` : ""}</button>` : ""}
       ${fav.map((f, i) => `<button class="chip" data-act="fav" data-i="${i}">${ICON_STAR}${esc(f.name)}</button>`).join("")}
+    </div>
+    <div class="section-t">Vicino a te</div>
+    <div class="chips">
+      ${CATS.map((c) => `<button class="chip" data-act="cat" data-c="${c.id}"><span class="emo">${c.e}</span>${c.label}</button>`).join("")}
+      ${!car && here ? `<button class="chip" data-act="car-here"><span class="emo">🅿️</span>Ho parcheggiato qui</button>` : ""}
     </div>
     ${recent.length ? `<div class="section-t">Recenti</div>` + recent.map((p, i) => `
       <button class="list-item" data-act="recent" data-i="${i}">
@@ -492,6 +507,8 @@ function placeHTML() {
       </div>
       <button class="icon-btn" data-act="close" aria-label="Chiudi"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
+    <div id="wxLine" class="wx-line"></div>
+    ${p.car ? `<div class="row" style="margin-bottom:10px"><button class="btn small" data-act="car-forget">Ho ripreso l'auto</button></div>` : ""}
     <div class="row wrap">
       <button class="btn primary" data-act="directions"><svg viewBox="0 0 24 24"><path d="M12 2l10 10-10 10L2 12z"/><path d="M9 14v-3h5M12 8.5L14.5 11 12 13.5"/></svg>Indicazioni</button>
       <button class="btn" data-act="fav-toggle">${ICON_STAR}${isFav ? "Salvato" : "Salva"}</button>
@@ -535,8 +552,18 @@ function routeHTML() {
     }
     const r = state.routes[state.sel];
     list += `<div class="row"><button class="btn go" data-act="start">Avvia</button><button class="btn" data-act="sim" title="Prova il percorso senza muoverti">Simula</button></div>
-      <div class="sh-sub" style="margin:10px 0 0;text-align:center">Arrivo previsto alle ${fmtClock(new Date(Date.now() + r.duration * 1000))}</div>`;
+      <div class="sh-sub" style="margin:10px 0 0;text-align:center">Arrivo previsto alle ${fmtClock(new Date(Date.now() + r.duration * 1000))}</div>
+      <div id="wxLine" class="wx-line center"></div>`;
   }
+  const nAv = avoidList().length;
+  const smart = state.mode === "car" ? `
+    <div class="chips smart-chips">
+      ${ttKey() ? `<button class="chip" data-act="when"><span class="emo">⏱️</span>Quando partire</button>` : ""}
+      <button class="chip" data-act="add-via"><span class="emo">➕</span>${state.stop ? "Cambia tappa" : "Aggiungi tappa"}</button>
+      <button class="chip" data-act="park-dest"><span class="emo">🅿️</span>Parcheggi all'arrivo</button>
+      <button class="chip ${nAv ? "on" : ""}" data-act="route-opts"><span class="emo">⚙️</span>Evita${nAv ? " (" + nAv + ")" : ""}</button>
+    </div>` : "";
+  const stopRow = state.stop ? `<div class="ft-row"><span class="emo" style="width:16px;text-align:center;flex:none">${state.stop.e || "📍"}</span><span style="flex:1">Tappa: ${esc(state.stop.name)}</span><button class="icon-btn" data-act="via-remove" aria-label="Togli tappa" style="width:30px;height:30px"><svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>` : "";
   return `
     <div class="row" style="justify-content:space-between">
       <div class="sh-title" style="font-size:18px">Indicazioni</div>
@@ -544,9 +571,11 @@ function routeHTML() {
     </div>
     <div class="from-to">
       <button class="ft-row" data-act="pick-origin" style="width:100%;text-align:left"><svg width="16" height="16" viewBox="0 0 20 20" style="flex:none"><circle cx="10" cy="10" r="6" fill="#fff" stroke="#1a73e8" stroke-width="3"/></svg><span style="color:${state.origin || state.me ? "inherit" : "var(--blue)"}">${esc(from)}</span></button>
+      ${stopRow}
       <div class="ft-row"><svg width="16" height="16" viewBox="0 0 34 44" style="flex:none"><path d="M17 43s14-14.5 14-26A14 14 0 0 0 3 17c0 11.5 14 26 14 26z" fill="#d93025"/></svg><span>${esc(d.name)}</span></div>
     </div>
     <div class="modes">${["car", "bike", "foot"].map((m) => `<button class="mode ${state.mode === m ? "on" : ""}" data-act="mode" data-m="${m}">${MODE_ICONS[m]}${MODE_NAMES[m]}</button>`).join("")}</div>
+    ${smart}
     ${list}`;
 }
 function navHTML() {
@@ -557,6 +586,8 @@ function navHTML() {
         <div class="nav-eta-big" id="etaBig">—</div>
         <div class="nav-eta-sub" id="etaSub">—</div>
       </div>
+      <button class="round-btn" data-act="nav-via" aria-label="Aggiungi una tappa lungo il percorso"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button class="round-btn" data-act="share-eta" aria-label="Condividi l'orario di arrivo"><svg viewBox="0 0 24 24"><path d="M12 3v13M7 8l5-5 5 5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg></button>
       <button class="round-btn" data-act="voice" aria-label="Voce" id="voiceBtn">${voiceIcon()}</button>
       ${state.nav && state.nav.sim ? `<button class="round-btn" data-act="sim-speed" aria-label="Velocità simulazione" id="simSpeedBtn" style="font-weight:700;font-size:14px">×${state.nav.simMult}</button>` : ""}
     </div>`;
@@ -565,6 +596,7 @@ function arrivedHTML() {
   return `
     <div class="sh-title">Sei arrivato</div>
     <div class="sh-sub">${esc(state.dest ? state.dest.name : "")}</div>
+    ${state.carSaved ? `<div class="sh-sub">🅿️ Ho salvato dove hai lasciato l'auto: la ritrovi nella schermata iniziale.</div>` : ""}
     <button class="btn primary" data-act="stop" style="width:100%">Fine</button>`;
 }
 const voiceIcon = () => settings.voice
@@ -587,7 +619,9 @@ sheetEl.addEventListener("click", async (e) => {
     case "fav": showPlace(LS.get("gm.fav", [])[+b.dataset.i], true); break;
     case "recent": showPlace(LS.get("gm.recent", [])[+b.dataset.i], true); break;
     case "close": goHome(); break;
-    case "directions": startDirections(state.place); break;
+    case "directions":
+      if (state.place && state.place.car) state.mode = "foot"; // all'auto si va a piedi
+      startDirections(state.place); break;
     case "fav-toggle": {
       const p = state.place;
       let fav = LS.get("gm.fav", []);
@@ -613,6 +647,7 @@ sheetEl.addEventListener("click", async (e) => {
       break;
     }
     case "route-close":
+      state.stop = null; state.stopDone = false;
       clearRoutes();
       if (state.place) showPlace(state.place, false); else goHome();
       break;
@@ -640,11 +675,32 @@ sheetEl.addEventListener("click", async (e) => {
       if (state.nav) { state.nav.simMult = state.nav.simMult >= 8 ? 1 : state.nav.simMult * 2; b.textContent = "×" + state.nav.simMult; }
       break;
     case "settings": openSettings(); break;
+    /* ---- funzioni intelligenti ---- */
+    case "cat": openCategory(CATS.find((c) => c.id === b.dataset.c), "near"); break;
+    case "car": {
+      const car = LS.get("gm.car", null);
+      if (car) showPlace({ name: "La tua auto", sub: `Parcheggiata ${ago(car.t)}${car.near ? " · " + car.near : ""}`, lon: car.lon, lat: car.lat, car: true }, true);
+      break;
+    }
+    case "car-here":
+      if (state.me) { LS.set("gm.car", { lon: state.me.lon, lat: state.me.lat, t: Date.now(), near: "" }); toast("Parcheggio salvato 🅿️"); renderSheet(); }
+      break;
+    case "car-forget": LS.set("gm.car", null); toast("Ok, auto ripresa"); goHome(); break;
+    case "when": whenToLeave(); break;
+    case "add-via": openViaPicker(); break;
+    case "via-remove": state.stop = null; state.stopDone = false; calcRoutes(); break;
+    case "park-dest": openCategory(CATS.find((c) => c.id === "parcheggio"), "park"); break;
+    case "route-opts": openRouteOptions(); break;
+    case "list-close": closeList(); break;
+    case "list-pick": pickListItem(+b.dataset.i); break;
+    case "nav-via": openViaPicker(); break;
+    case "share-eta": shareEta(); break;
   }
 });
 
 function goHome() {
   state.view = "home"; state.place = null; state.dest = null; state.origin = null;
+  state.stop = null; state.stopDone = false; state.list = null;
   destMarker.remove(); originMarker.remove();
   clearRoutes();
   searchInput.value = ""; $("#searchClear").classList.add("hidden");
@@ -652,7 +708,7 @@ function goHome() {
 }
 function showPlace(p, fly) {
   if (!p) return;
-  state.place = { name: p.name, sub: p.sub || "", lon: p.lon, lat: p.lat };
+  state.place = { name: p.name, sub: p.sub || "", lon: p.lon, lat: p.lat, car: !!p.car };
   state.view = "place";
   clearRoutes();
   originMarker.remove();
@@ -772,13 +828,16 @@ function normOsrm(r, mode) {
   const coords = r.geometry.coordinates;
   const cum = cumDist(coords);
   const total = cum[cum.length - 1];
-  const raw = r.legs.flatMap((l) => l.steps);
+  const nLegs = r.legs.length;
+  const raw = r.legs.flatMap((l, li) => l.steps.map((s) => ({ ...s, _leg: li })));
   const scale = r.distance ? total / r.distance : 1;
   let d = 0, t = 0;
   const steps = raw.map((s) => {
     const m = s.maneuver || {};
-    const silent = m.type === "new name" || m.type === "notification" || (m.type === "continue" && (!m.modifier || m.modifier === "straight")) || m.type === "depart";
-    const st = { startDist: d * scale, startTime: t, type: m.type, modifier: m.modifier, exit: m.exit, road: s.name || s.ref || "", text: osrmText(s), silent };
+    // con una tappa: l'arrivo intermedio non è la destinazione
+    const midArrive = m.type === "arrive" && s._leg < nLegs - 1;
+    const silent = midArrive || m.type === "new name" || m.type === "notification" || (m.type === "continue" && (!m.modifier || m.modifier === "straight")) || m.type === "depart";
+    const st = { startDist: d * scale, startTime: t, type: midArrive ? "notification" : m.type, modifier: m.modifier, exit: m.exit, road: s.name || s.ref || "", text: midArrive ? "Tappa raggiunta" : osrmText(s), silent };
     d += s.distance; t += s.duration;
     return st;
   });
@@ -791,15 +850,19 @@ const OSRM_HOSTS = {
   bike: ["https://routing.openstreetmap.de/routed-bike/route/v1/driving/"],
   foot: ["https://routing.openstreetmap.de/routed-foot/route/v1/driving/"],
 };
-async function osrmRoutes(a, b, mode) {
+async function osrmRoutes(a, b, mode, via, noExclude) {
   let lastErr;
+  const pts = [a, ...(via ? [via] : []), b].map((p) => `${p[0].toFixed(6)},${p[1].toFixed(6)}`).join(";");
+  const ex = mode === "car" && !noExclude ? [settings.avoidTolls && "toll", settings.avoidMotorways && "motorway", settings.avoidFerries && "ferry"].filter(Boolean) : [];
   for (const host of OSRM_HOSTS[mode]) {
     try {
-      const j = await fetchJSON(`${host}${a[0].toFixed(6)},${a[1].toFixed(6)};${b[0].toFixed(6)},${b[1].toFixed(6)}?overview=full&geometries=geojson&steps=true&alternatives=true`, { timeout: 15000 });
+      const j = await fetchJSON(`${host}${pts}?overview=full&geometries=geojson&steps=true&alternatives=${via ? "false" : "true"}${ex.length ? "&exclude=" + ex.join(",") : ""}`, { timeout: 15000 });
       if (j.code !== "Ok" || !j.routes || !j.routes.length) throw new Error(j.code === "NoRoute" ? "Nessun percorso trovato tra questi due punti" : j.message || j.code);
       return j.routes.slice(0, 3).map((r) => normOsrm(r, mode));
     } catch (e) { lastErr = e; console.warn("OSRM", host, e); }
   }
+  // se il servizio non accetta "evita pedaggi/autostrade", riprovo senza
+  if (ex.length) { toast("Opzioni «evita» non disponibili per questo percorso", 3500); return osrmRoutes(a, b, mode, via, true); }
   throw lastErr;
 }
 const TT_MAN = {
@@ -814,6 +877,7 @@ const TT_MAN = {
   TAKE_EXIT: ["off ramp", "slight right"], MOTORWAY_EXIT_LEFT: ["off ramp", "slight left"], MOTORWAY_EXIT_RIGHT: ["off ramp", "slight right"],
   ROUNDABOUT_CROSS: ["roundabout", "straight"], ROUNDABOUT_RIGHT: ["roundabout", "right"], ROUNDABOUT_LEFT: ["roundabout", "left"], ROUNDABOUT_BACK: ["roundabout", "uturn"],
   SWITCH_PARALLEL_ROAD: ["fork", "slight right"], SWITCH_MAIN_ROAD: ["fork", "slight left"], TAKE_FERRY: ["notification"],
+  WAYPOINT_LEFT: ["notification"], WAYPOINT_RIGHT: ["notification"], WAYPOINT_REACHED: ["notification"],
 };
 const TRAFFIC_COLORS = { 1: "#f9ab00", 2: "#e8710a", 3: "#d93025", 4: "#8b0000" };
 function normTomTom(r) {
@@ -836,24 +900,36 @@ function normTomTom(r) {
     baseDuration: sum.noTrafficTravelTimeInSeconds || sum.travelTimeInSeconds - (sum.trafficDelayInSeconds || 0),
     steps, traffic, live: true, source: "tomtom", via: viaOf(steps, total) };
 }
-async function tomtomRoutes(a, b, key) {
-  const url = `https://api.tomtom.com/routing/1/calculateRoute/${a[1].toFixed(6)},${a[0].toFixed(6)}:${b[1].toFixed(6)},${b[0].toFixed(6)}/json` +
-    `?key=${encodeURIComponent(key)}&traffic=true&travelMode=car&routeType=fastest&maxAlternatives=2&instructionsType=text&language=it-IT` +
-    `&sectionType=traffic&computeTravelTimeFor=all&routeRepresentation=polyline`;
+// cosa evitare nei percorsi in auto (impostazioni)
+function avoidList() {
+  return [settings.avoidTolls && "tollRoads", settings.avoidMotorways && "motorways", settings.avoidFerries && "ferries"].filter(Boolean);
+}
+// opt.via = tappa [lon, lat]; opt.summary = solo tempi (per "Quando partire" e Casa/Lavoro); opt.departAt = orario di partenza
+async function tomtomRoutes(a, b, key, opt = {}) {
+  const pts = [a, ...(opt.via ? [opt.via] : []), b].map((p) => `${p[1].toFixed(6)},${p[0].toFixed(6)}`).join(":");
+  const avoid = avoidList().map((x) => `&avoid=${x}`).join("");
+  const url = `https://api.tomtom.com/routing/1/calculateRoute/${pts}/json` +
+    `?key=${encodeURIComponent(key)}&traffic=true&travelMode=car&routeType=fastest&language=it-IT${avoid}` +
+    `&maxAlternatives=${opt.via || opt.summary ? 0 : 2}` +
+    (opt.summary
+      ? `&routeRepresentation=summaryOnly&departAt=${encodeURIComponent(opt.departAt || "now")}`
+      : `&instructionsType=text&sectionType=traffic&computeTravelTimeFor=all&routeRepresentation=polyline`);
   const j = await fetchJSON(url, { timeout: 15000 });
   if (!j.routes || !j.routes.length) throw new Error("Nessun percorso");
-  return j.routes.map(normTomTom);
+  return opt.summary ? j.routes.map((r) => r.summary) : j.routes.map(normTomTom);
 }
 async function getRoutes(a, b, mode) {
   const key = ttKey();
+  const via = state.stop && !state.stopDone ? [state.stop.lon, state.stop.lat] : null;
   if (key && mode === "car") {
-    try { return await tomtomRoutes(a, b, key); } catch (e) { console.warn("TomTom", e); }
+    try { return await tomtomRoutes(a, b, key, { via }); } catch (e) { console.warn("TomTom", e); }
   }
-  return await osrmRoutes(a, b, mode);
+  return await osrmRoutes(a, b, mode, via);
 }
 
 function startDirections(p) {
   state.dest = { name: p.name, sub: p.sub, lon: p.lon, lat: p.lat };
+  state.stop = null; state.stopDone = false; state.wxTip = "";
   state.view = "route";
   startGeo();
   calcRoutes();
@@ -1063,6 +1139,7 @@ function startNav(sim) {
   const first = r.steps.find((s) => !s.silent && s.startDist > 1) || r.steps[r.steps.length - 1];
   speak(`${sim ? "Simulazione avviata. " : "Partiamo. "}${r.steps[0] && r.steps[0].type === "depart" ? r.steps[0].text + ". " : ""}${first && first.startDist > 30 ? "Tra " + voiceDist(first.startDist) + ", " + first.text.charAt(0).toLowerCase() + first.text.slice(1) : first ? first.text : ""}`);
   if (first) state.nav.announced[r.steps.indexOf(first) + ":far"] = true;
+  if (state.wxTip && !sim) speak(state.wxTip, false);
   if (sim) startSim();
   else if (state.me) navUpdate(state.me);
   else { $("#navDist").textContent = "GPS…"; $("#navStreet").textContent = "In attesa della posizione"; startGeo(); }
@@ -1124,6 +1201,11 @@ function navUpdate(pos) {
   if (!nv || nv.arrived) return;
   const r = nv.route;
   const here = [pos.lon, pos.lat];
+  if (state.stop && !state.stopDone && haversine(here, [state.stop.lon, state.stop.lat]) < (state.mode === "car" ? 60 : 25)) {
+    state.stopDone = true;
+    speak(`Hai raggiunto la tappa: ${state.stop.name}. Quando riparti ti porto a ${state.dest.name}.`);
+    toast(`Tappa raggiunta: ${state.stop.name}`);
+  }
   const snap = snapToRoute(r, here, nv.idx);
   if (!snap) return;
   const offLimit = state.mode === "foot" ? 35 : Math.max(45, Math.min(120, (pos.acc || 20) * 1.5));
@@ -1244,6 +1326,12 @@ function arrive() {
   nv.arrived = true;
   if (nv.simTimer) clearInterval(nv.simTimer);
   speak("Sei arrivato a destinazione");
+  // salvo da solo dove resta l'auto
+  state.carSaved = false;
+  if (!nv.sim && state.mode === "car") {
+    const p = nv.lastPos || state.me;
+    if (p) { LS.set("gm.car", { lon: p.lon, lat: p.lat, t: Date.now(), near: state.dest.name }); state.carSaved = true; }
+  }
   $("#navArrow").innerHTML = arrowSVG({ type: "arrive" });
   $("#navDist").textContent = "Arrivato";
   $("#navStreet").textContent = state.dest.name;
@@ -1477,6 +1565,7 @@ $("#modal").addEventListener("change", (e) => {
   if (s === "traffic") applyStyle(settings.style);
   if (s === "reports") Reports.render();
   if (s === "cameras" && !settings.cameras) clearCameras();
+  if (s.startsWith("avoid")) { homeEta.clear(); if (state.view === "route") calcRoutes(); }
 });
 $("#modal").addEventListener("click", (e) => {
   const st = e.target.closest("[data-style]");
@@ -1500,6 +1589,8 @@ function openSettings() {
     <button class="btn primary" id="ttSave" style="width:100%">Salva chiave</button>
     <div class="section-t">Guida</div>
     <label class="switch-row"><span>Indicazioni vocali</span><span class="switch"><input type="checkbox" data-set="voice" ${settings.voice ? "checked" : ""}><i></i></span></label>
+    <div class="section-t">Percorsi in auto</div>
+    ${avoidSwitches()}
     <div class="section-t">Segnalazioni</div>
     <p style="margin-top:0">${Reports.shared ? "✅ Condivise con tutti gli utenti (Firebase collegato)." : "Ora restano solo su questo telefono. Per condividerle con tutti collega Firebase seguendo mappa/SETUP.md."}</p>
     <div class="section-t">Luoghi salvati</div>
@@ -1537,6 +1628,372 @@ $("#modal").addEventListener("click", (e) => {
 });
 
 /* =========================================================
+ * Funzioni intelligenti
+ *   - Vicino a te / lungo il percorso / parcheggi all'arrivo (TomTom Search)
+ *   - Quando partire: traffico previsto nelle prossime 3 ore
+ *   - Meteo all'arrivo (Open-Meteo, gratis senza chiave) con consigli
+ *   - Tempi in tempo reale per Casa e Lavoro
+ *   - Evita pedaggi / autostrade / traghetti
+ *   - Condividi l'orario di arrivo
+ *   - Comandi vocali ("portami a casa", "benzinaio", "dov'è la mia auto")
+ * ======================================================= */
+const CATS = [
+  { id: "benzina", label: "Benzina", e: "⛽", set: "7311", q: "distributore benzina", words: /benzin|distributor|carburant|gasolio|diesel|rifornim/ },
+  { id: "ricarica", label: "Ricarica", e: "⚡", set: "7309", q: "colonnina ricarica", words: /ricaric|colonnin/ },
+  { id: "parcheggio", label: "Parcheggi", e: "🅿️", set: "7369,7313", q: "parcheggio", words: /parchegg/ },
+  { id: "bar", label: "Bar", e: "☕", set: "9376", q: "bar caffè", words: /\bbar\b|caff[eè]|colazione/ },
+  { id: "cibo", label: "Ristoranti", e: "🍝", set: "7315", q: "ristorante", words: /mangiar|ristorant|pizzer|trattori|pranzo|cena/ },
+  { id: "spesa", label: "Supermercati", e: "🛒", set: "7332", q: "supermercato", words: /supermercat|spesa|alimentari/ },
+  { id: "farmacia", label: "Farmacie", e: "💊", set: "7326", q: "farmacia", words: /farmaci/ },
+];
+const ttPlace = (r, e) => {
+  const p = r.poi || {}, a = r.address || {};
+  const brand = p.brands && p.brands[0] && p.brands[0].name;
+  const name = p.name || a.streetName || a.freeformAddress || "Luogo";
+  return { name, sub: [brand && !name.toLowerCase().includes(brand.toLowerCase()) ? brand : "", a.streetName ? [a.streetName, a.streetNumber].filter(Boolean).join(" ") : "", a.municipality].filter(Boolean).join(", "),
+    lon: r.position.lon, lat: r.position.lat, e, detour: r.detourTime, dist: r.dist };
+};
+async function ttNearby(cat, center, radius) {
+  const key = ttKey();
+  if (key) {
+    const j = await fetchJSON(`https://api.tomtom.com/search/2/nearbySearch/.json?key=${encodeURIComponent(key)}&lat=${center[1].toFixed(5)}&lon=${center[0].toFixed(5)}&radius=${radius}&limit=15&categorySet=${cat.set}&language=it-IT`, { timeout: 10000 });
+    return (j.results || []).map((r) => ttPlace(r, cat.e));
+  }
+  // senza chiave: ricerca libera vicino al punto
+  return (await geocode(cat.q)).map((p) => ({ ...p, e: cat.e }));
+}
+async function ttAlongRoute(cat, coords) {
+  const key = ttKey();
+  if (!key) throw new Error("Serve la chiave TomTom");
+  // al massimo ~800 punti: tengo il percorso leggero
+  const step = Math.max(1, Math.ceil(coords.length / 800));
+  const pts = coords.filter((_, i) => i % step === 0 || i === coords.length - 1).map((c) => ({ lat: +c[1].toFixed(5), lon: +c[0].toFixed(5) }));
+  const j = await fetchJSON(`https://api.tomtom.com/search/2/searchAlongRoute/${encodeURIComponent(cat.q)}.json?key=${encodeURIComponent(key)}&maxDetourTime=900&limit=15&categorySet=${cat.set}&language=it-IT&spreadingMode=auto`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ route: { points: pts } }), timeout: 15000 });
+  return (j.results || []).map((r) => ttPlace(r, cat.e)).sort((a, b) => (a.detour || 0) - (b.detour || 0));
+}
+
+/* ---------- elenco risultati (pannello "list") ---------- */
+let listMarkers = [];
+function clearListMarkers() { listMarkers.forEach((m) => m.remove()); listMarkers = []; }
+function listHTML() {
+  const L = state.list;
+  const here = state.me ? [state.me.lon, state.me.lat] : null;
+  const rows = L.loading ? `<div class="sh-sub" style="padding:16px 0">Cerco…</div>`
+    : L.error ? `<div class="sh-sub" style="padding:12px 0;color:var(--red)">${esc(L.error)}</div>`
+    : !L.items.length ? `<div class="sh-sub" style="padding:12px 0">Nessun risultato qui vicino.</div>`
+    : L.items.map((p, i) => {
+      const extra = L.kind === "along" ? (p.detour != null ? (p.detour < 60 ? "sul percorso" : `+${fmtDur(p.detour)}`) : "")
+        : L.kind === "park" ? fmtDist(haversine([state.dest.lon, state.dest.lat], [p.lon, p.lat])) + " a piedi"
+        : here ? fmtDist(haversine(here, [p.lon, p.lat])) : p.dist != null ? fmtDist(p.dist) : "";
+      return `<button class="list-item" data-act="list-pick" data-i="${i}">
+        <span class="res-ico emo">${p.e}</span>
+        <span class="res-txt"><div class="res-name">${esc(p.name)}</div><div class="res-sub">${esc(p.sub)}</div></span>
+        <span class="res-dist">${esc(extra)}</span></button>`;
+    }).join("");
+  return `
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div style="min-width:0"><div class="sh-title" style="font-size:18px">${esc(L.title)}</div><div class="sh-sub" style="margin-bottom:4px">${esc(L.sub)}</div></div>
+      <button class="icon-btn" data-act="list-close" aria-label="Chiudi"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>${rows}`;
+}
+function drawListMarkers() {
+  clearListMarkers();
+  const L = state.list;
+  if (!L || !L.items.length) return;
+  const b = new maplibregl.LngLatBounds();
+  L.items.forEach((p, i) => {
+    const el = document.createElement("button");
+    el.className = "poi-mk"; el.textContent = p.e; el.setAttribute("aria-label", p.name);
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); pickListItem(i); });
+    listMarkers.push(new maplibregl.Marker({ element: el }).setLngLat([p.lon, p.lat]).addTo(map));
+    b.extend([p.lon, p.lat]);
+  });
+  if (L.kind !== "along") { if (state.me && L.kind === "near") b.extend([state.me.lon, state.me.lat]); if (L.kind === "park") b.extend([state.dest.lon, state.dest.lat]); }
+  map.fitBounds(b, { padding: mapPadding(), maxZoom: 16, duration: 800 });
+}
+async function openCategory(cat, kind) {
+  if (!cat) return;
+  const back = state.view === "list" ? state.list.back : state.view;
+  const center = kind === "park" ? [state.dest.lon, state.dest.lat] : biasPoint();
+  state.list = { kind, cat, back, loading: true, items: [],
+    title: kind === "park" ? "Parcheggi all'arrivo" : kind === "along" ? `${cat.label} lungo il percorso` : `${cat.label} vicino a te`,
+    sub: kind === "park" ? `Vicino a ${state.dest.name}` : kind === "along" ? "Tocca per aggiungerla come tappa" : state.me ? "In ordine di distanza" : "Vicino al centro della mappa" };
+  if (state.nav) return openNavList();
+  state.view = "list"; renderSheet();
+  const L = state.list;
+  try {
+    let items;
+    if (kind === "along") { const r = state.routes[state.sel]; items = r ? await ttAlongRoute(cat, r.coords) : []; }
+    else items = await ttNearby(cat, center, kind === "park" ? 1000 : 4000);
+    if (state.list !== L) return;
+    L.items = items;
+  } catch (e) { if (state.list !== L) return; L.error = "Ricerca non disponibile ora: controlla la connessione."; }
+  L.loading = false;
+  renderSheet();
+  drawListMarkers();
+}
+function closeList() {
+  const L = state.list;
+  state.list = null; clearListMarkers();
+  if (L && L.back === "route" && state.dest) { state.view = "route"; renderSheet(); drawRoutes(); if (state.routes[state.sel]) fitRoute(state.routes[state.sel]); }
+  else goHome();
+}
+function pickListItem(i) {
+  const L = state.list;
+  const p = L && L.items[i];
+  if (!p) return;
+  closeModal();
+  if (L.kind === "near") { state.list = null; clearListMarkers(); addRecent(p); showPlace(p, true); return; }
+  if (L.kind === "along") {
+    state.stop = { name: p.name, sub: p.sub, lon: p.lon, lat: p.lat, e: p.e }; state.stopDone = false;
+    state.list = null; clearListMarkers();
+    toast(`Tappa aggiunta: ${p.name}`);
+    if (state.nav) { const pos = state.nav.lastPos || state.me; if (pos) reroute(pos); speak(`Ti porto prima a ${p.name}`); }
+    else calcRoutes();
+    return;
+  }
+  if (L.kind === "park") {
+    const orig = state.dest;
+    const walk = haversine([orig.lon, orig.lat], [p.lon, p.lat]);
+    state.list = null; clearListMarkers();
+    state.dest = { name: p.name, sub: `Parcheggio · ${fmtDist(walk)} a piedi da ${orig.name}`, lon: p.lon, lat: p.lat };
+    toast(`Ti porto al parcheggio: poi ${fmtDist(walk)} a piedi`, 3500);
+    calcRoutes();
+  }
+}
+// durante la guida l'elenco va in una finestra, così la navigazione resta visibile
+async function openNavList() {
+  const L = state.list;
+  openModal(`<h2>${esc(L.title)}</h2><p>Cerco lungo il percorso…</p>`);
+  try {
+    const nv = state.nav;
+    L.items = await ttAlongRoute(L.cat, nv.route.coords.slice(nv.idx));
+  } catch (e) { L.error = "Ricerca non disponibile ora."; }
+  if (state.list !== L) return;
+  openModal(`<h2>${esc(L.title)}</h2><p>${L.error ? esc(L.error) : L.items.length ? "Tocca per aggiungerla come tappa" : "Nessun risultato lungo il percorso."}</p>
+    ${L.items.map((p, i) => `<button class="list-item" data-list-pick="${i}"><span class="res-ico emo">${p.e}</span><span class="res-txt"><div class="res-name">${esc(p.name)}</div><div class="res-sub">${esc(p.sub)}</div></span><span class="res-dist">${p.detour != null ? (p.detour < 60 ? "sul percorso" : "+" + fmtDur(p.detour)) : ""}</span></button>`).join("")}
+    <button class="btn" style="width:100%;margin-top:10px" data-close>Chiudi</button>`);
+}
+function openViaPicker() {
+  if (!ttKey()) { toast("Serve la chiave TomTom (menu ☰)"); return; }
+  if (!state.nav && !state.routes.length) { toast("Aspetta che il percorso sia pronto"); return; }
+  openModal(`<h2>Aggiungi una tappa</h2><p>Cerco lungo il percorso e ti dico quanti minuti di deviazione costa.</p>
+    <div class="rep-grid">${CATS.filter((c) => c.id !== "parcheggio").map((c) => `<button class="rep-opt" data-via-cat="${c.id}"><span class="e" style="background:#e8f0fe">${c.e}</span>${c.label}</button>`).join("")}</div>
+    <button class="btn" style="width:100%" data-close>Annulla</button>`);
+}
+$("#modal").addEventListener("click", (e) => {
+  const vc = e.target.closest("[data-via-cat]");
+  if (vc) { closeModal(); openCategory(CATS.find((c) => c.id === vc.dataset.viaCat), "along"); return; }
+  const lp = e.target.closest("[data-list-pick]");
+  if (lp) { pickListItem(+lp.dataset.listPick); return; }
+  const wp = e.target.closest("[data-when-go]");
+  if (wp) { closeModal(); startNav(false); }
+});
+
+/* ---------- opzioni "evita" ---------- */
+function avoidSwitches() {
+  return [["avoidTolls", "Evita pedaggi", "Niente caselli autostradali"], ["avoidMotorways", "Evita autostrade", "Strade normali, spesso più lente"], ["avoidFerries", "Evita traghetti", ""]]
+    .map(([k, t, s], i, a) => `<label class="switch-row"${i === a.length - 1 ? ' style="border:0"' : ""}><span>${t}${s ? `<small>${s}</small>` : ""}</span><span class="switch"><input type="checkbox" data-set="${k}" ${settings[k] ? "checked" : ""}><i></i></span></label>`).join("");
+}
+function openRouteOptions() {
+  openModal(`<h2>Percorsi in auto</h2><p>Le scelte restano salvate anche per i prossimi viaggi.</p>${avoidSwitches()}<button class="btn primary" style="width:100%;margin-top:10px" data-close>Fatto</button>`);
+}
+
+/* ---------- Quando partire ---------- */
+async function whenToLeave() {
+  const key = ttKey();
+  const d = state.dest;
+  const from = state.origin ? [state.origin.lon, state.origin.lat] : state.me ? [state.me.lon, state.me.lat] : null;
+  if (!key || !d || !from) { toast("Serve la posizione di partenza"); return; }
+  const via = state.stop ? [state.stop.lon, state.stop.lat] : null;
+  openModal(`<h2>Quando conviene partire?</h2><p>Calcolo il traffico previsto nelle prossime 3 ore…</p><div class="when-skel"></div>`);
+  const now = Date.now();
+  const offs = [0, 15, 30, 45, 60, 90, 120, 180];
+  // a gruppi di 4 per non superare il limite di richieste al secondo del piano gratuito
+  const res = [];
+  for (let i = 0; i < offs.length; i += 4) {
+    res.push(...await Promise.all(offs.slice(i, i + 4).map((m) =>
+      tomtomRoutes(from, [d.lon, d.lat], key, { via, summary: true, departAt: m ? new Date(now + m * 60000).toISOString().slice(0, 19) + "Z" : "now" })
+        .then((s) => ({ m, s: s[0] })).catch(() => null))));
+    if (!$("#modalBack") || $("#modalBack").classList.contains("hidden")) return; // finestra chiusa
+  }
+  const ok = res.filter(Boolean);
+  if (!ok.length) { openModal(`<h2>Quando conviene partire?</h2><p>Non riesco a calcolare le previsioni adesso. Riprova tra poco.</p><button class="btn" style="width:100%" data-close>Chiudi</button>`); return; }
+  const tt = (x) => x.s.travelTimeInSeconds;
+  const best = ok.reduce((a, b) => (tt(b) < tt(a) ? b : a));
+  const nowR = ok.find((x) => x.m === 0) || ok[0];
+  const max = Math.max(...ok.map(tt)), min = tt(best);
+  const saved = tt(nowR) - tt(best);
+  const tip = best.m === 0 || saved < 180
+    ? `<b>Parti adesso.</b> Aspettando non risparmi tempo: il viaggio dura circa ${fmtDur(tt(nowR))}.`
+    : `<b>Conviene partire alle ${fmtClock(new Date(now + best.m * 60000))}.</b> Ci metti ${fmtDur(tt(best))} invece di ${fmtDur(tt(nowR))}: risparmi ${fmtDur(saved)} di coda.`;
+  const rows = ok.map((x) => {
+    const dep = new Date(now + x.m * 60000), arr = new Date(dep.getTime() + tt(x) * 1000);
+    const w = max > min ? 35 + 65 * (tt(x) - min) / (max - min) : 60;
+    const lvl = tt(x) - min < 120 ? "ok" : tt(x) - min < 600 ? "mid" : "bad";
+    return `<div class="when-row ${x === best ? "best" : ""}"><span class="when-t">${x.m === 0 ? "Ora" : fmtClock(dep)}</span><span class="when-bar"><i class="${lvl}" style="width:${w.toFixed(0)}%"></i></span><span class="when-d">${fmtDur(tt(x))}<small>arrivo ${fmtClock(arr)}</small></span></div>`;
+  }).join("");
+  openModal(`<h2>Quando conviene partire?</h2><p>${tip}</p><div class="when">${rows}</div>
+    <p style="font-size:12px">Previsioni TomTom basate sul traffico di adesso e su quello tipico di quest'ora.</p>
+    <div class="row"><button class="btn" style="flex:1" data-close>Chiudi</button>${best.m === 0 || saved < 180 ? `<button class="btn go" data-when-go>Parti ora</button>` : ""}</div>`);
+}
+
+/* ---------- Meteo (Open-Meteo) ---------- */
+const WX = new Map();
+const WMO = (c) => c === 0 ? ["☀️", "sereno"] : c <= 2 ? ["🌤️", "poco nuvoloso"] : c === 3 ? ["☁️", "nuvoloso"] : c === 45 || c === 48 ? ["🌫️", "nebbia"]
+  : c >= 51 && c <= 57 ? ["🌦️", "pioggerella"] : (c >= 61 && c <= 67) || (c >= 80 && c <= 82) ? ["🌧️", "pioggia"] : (c >= 71 && c <= 77) || c === 85 || c === 86 ? ["❄️", "neve"] : c >= 95 ? ["⛈️", "temporale"] : ["🌡️", ""];
+async function weatherAt(lon, lat, when) {
+  const k = `${lon.toFixed(2)},${lat.toFixed(2)}`;
+  let j = WX.get(k);
+  if (!j || Date.now() - j._t > 30 * 60000) {
+    j = await fetchJSON(`https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&hourly=temperature_2m,precipitation_probability,weather_code&timezone=auto&forecast_days=3`, { timeout: 8000 });
+    j._t = Date.now(); WX.set(k, j);
+  }
+  // orari locali del posto: confronto come "ora del luogo"
+  const target = when.getTime() + (j.utc_offset_seconds || 0) * 1000;
+  let bi = 0, bd = Infinity;
+  j.hourly.time.forEach((t, i) => { const dd = Math.abs(Date.parse(t + ":00Z") - target); if (dd < bd) { bd = dd; bi = i; } });
+  const h = j.hourly;
+  return { temp: Math.round(h.temperature_2m[bi]), pop: h.precipitation_probability ? h.precipitation_probability[bi] : null, code: h.weather_code[bi] };
+}
+function wxAdvice(w) {
+  const [, txt] = WMO(w.code);
+  if (txt === "neve") return "Possibile neve all'arrivo: controlla gomme o catene.";
+  if (txt === "temporale") return "Temporale previsto all'arrivo: guida con prudenza.";
+  if (txt === "nebbia") return "Nebbia prevista: accendi i fendinebbia e tieni la distanza.";
+  if (w.temp <= 1) return "Temperature vicino allo zero: attenzione al ghiaccio.";
+  if (txt === "pioggia" || (w.pop != null && w.pop >= 60)) return "Probabile pioggia all'arrivo: porta l'ombrello.";
+  return "";
+}
+async function fillWeather(lon, lat, when, label) {
+  const el = $("#wxLine");
+  if (!el) return;
+  try {
+    const w = await weatherAt(lon, lat, when);
+    const el2 = $("#wxLine");
+    if (!el2) return;
+    const [ico, txt] = WMO(w.code);
+    const tip = wxAdvice(w);
+    el2.innerHTML = `${ico} ${esc(label)}: <b>${w.temp}°</b>${txt ? ", " + txt : ""}${w.pop != null && w.pop >= 30 ? (/pioggi|temporale/.test(txt) ? ` · probabilità ${w.pop}%` : ` · pioggia ${w.pop}%`) : ""}${tip ? `<div class="wx-tip">${esc(tip)}</div>` : ""}`;
+    if (state.view === "route") state.wxTip = tip ? tip.replace("all'arrivo", "a destinazione") : "";
+  } catch {}
+}
+
+/* ---------- tempi in tempo reale per Casa e Lavoro ---------- */
+const homeEta = new Map();
+async function homeEtas() {
+  const key = ttKey();
+  if (!key || !state.me) return;
+  const me = [state.me.lon, state.me.lat];
+  const pl = LS.get("gm.places", {});
+  for (const k of ["casa", "lavoro"]) {
+    const p = pl[k];
+    if (!p) continue;
+    const dist = haversine(me, [p.lon, p.lat]);
+    if (dist < 400 || dist > 250000) continue;
+    let c = homeEta.get(k);
+    if (!c || Date.now() - c.t > 180000 || haversine(c.from, me) > 600) {
+      try {
+        const s = (await tomtomRoutes(me, [p.lon, p.lat], key, { summary: true }))[0];
+        c = { t: Date.now(), from: me, dur: s.travelTimeInSeconds, delay: s.trafficDelayInSeconds || 0 };
+        homeEta.set(k, c);
+      } catch { continue; }
+    }
+    const el = body.querySelector(`[data-eta="${k}"]`);
+    if (el) { el.textContent = fmtDur(c.dur); el.style.color = c.delay > 600 ? "var(--red)" : c.delay > 180 ? "#b06000" : "var(--green)"; el.title = c.delay > 60 ? `+${fmtDur(c.delay)} per traffico` : "Traffico scorrevole"; }
+  }
+}
+
+/* ---------- dopo ogni aggiornamento del pannello ---------- */
+function afterRender(v) {
+  if (v !== "list") clearListMarkers();
+  if (v === "home") homeEtas();
+  if (v === "place" && state.place) fillWeather(state.place.lon, state.place.lat, new Date(), "Adesso");
+  if (v === "route" && state.routes.length && state.dest) {
+    const r = state.routes[state.sel];
+    const arr = new Date(Date.now() + r.duration * 1000);
+    fillWeather(state.dest.lon, state.dest.lat, arr, `All'arrivo (${fmtClock(arr)})`);
+  }
+}
+
+/* ---------- condividi l'orario di arrivo ---------- */
+async function shareEta() {
+  const nv = state.nav;
+  if (!nv || !state.dest) return;
+  const remT = remainingTime(nv.route, nv.along);
+  const arr = new Date(Date.now() + remT * 1000);
+  const text = `Sto arrivando a ${state.dest.name}: arrivo previsto alle ${fmtClock(arr)} (tra ${fmtDur(remT)}).`;
+  const url = `${location.origin}${location.pathname}#${state.dest.lat.toFixed(6)},${state.dest.lon.toFixed(6)}`;
+  if (navigator.share) navigator.share({ title: "Giro Mappe", text, url }).catch(() => {});
+  else { try { await navigator.clipboard.writeText(`${text} ${url}`); toast("Messaggio copiato"); } catch { toast(text, 5000); } }
+}
+
+/* ---------- comandi vocali ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const micBtn = $("#micBtn");
+if (SR && micBtn) {
+  micBtn.classList.remove("hidden");
+  let rec = null;
+  micBtn.onclick = () => {
+    if (rec) { rec.stop(); return; }
+    rec = new SR();
+    rec.lang = "it-IT"; rec.interimResults = true; rec.maxAlternatives = 1;
+    micBtn.classList.add("listening");
+    const prev = searchInput.placeholder;
+    searchInput.placeholder = "Ti ascolto… es. «portami a casa»";
+    let final = "";
+    rec.onresult = (e) => {
+      const t = Array.from(e.results).map((r) => r[0].transcript).join(" ");
+      searchInput.value = t;
+      if (e.results[e.results.length - 1].isFinal) final = t;
+    };
+    rec.onerror = (e) => { if (e.error === "not-allowed") toast("Consenti il microfono per usare i comandi vocali", 3500); };
+    rec.onend = () => {
+      micBtn.classList.remove("listening"); searchInput.placeholder = prev; rec = null;
+      const t = (final || searchInput.value).trim();
+      if (t) voiceCommand(t); else searchInput.value = "";
+    };
+    try { rec.start(); } catch { micBtn.classList.remove("listening"); rec = null; }
+  };
+}
+async function voiceCommand(raw) {
+  const t = raw.toLowerCase().replace(/^(ehi|hey|ok)\s+giro[,\s]*/, "").trim();
+  const go = /^(portami|vai|andiamo|naviga|guidami|accompagnami|voglio andare|devo andare|fammi andare)\b/.test(t);
+  const pl = LS.get("gm.places", {});
+  // casa / lavoro
+  if (/\bcasa\b/.test(t) && (go || /torn|casa$/.test(t))) { searchInput.value = ""; if (pl.casa) { speak("Ti porto a casa"); startDirections(pl.casa); } else toast("Imposta prima l'indirizzo di Casa"); return; }
+  if (/\b(lavoro|ufficio)\b/.test(t) && (go || /(lavoro|ufficio)$/.test(t))) { searchInput.value = ""; if (pl.lavoro) { speak("Ti porto al lavoro"); startDirections(pl.lavoro); } else toast("Imposta prima l'indirizzo del Lavoro"); return; }
+  // dov'è la mia auto
+  if (/(auto|macchina)/.test(t) && /(dove|trova|parchegg|lasciat)/.test(t)) {
+    searchInput.value = "";
+    const car = LS.get("gm.car", null);
+    if (car) { speak("Ecco dove hai lasciato l'auto"); showPlace({ name: "La tua auto", sub: `Parcheggiata ${ago(car.t)}`, lon: car.lon, lat: car.lat, car: true }, true); }
+    else speak("Non ho un parcheggio salvato");
+    return;
+  }
+  // categorie: lungo il percorso se stai andando da qualche parte, altrimenti vicino a te
+  const cat = CATS.find((c) => c.words.test(t));
+  if (cat) {
+    searchInput.value = "";
+    if (state.nav || (state.view === "route" && state.routes.length && cat.id !== "parcheggio")) { speak(`Cerco ${cat.label.toLowerCase()} lungo il percorso`); openCategory(cat, "along"); }
+    else if (state.view === "route" && cat.id === "parcheggio") { speak("Cerco parcheggi vicino all'arrivo"); openCategory(cat, "park"); }
+    else { speak(`Cerco ${cat.label.toLowerCase()} vicino a te`); openCategory(cat, "near"); }
+    return;
+  }
+  // un indirizzo o un luogo
+  const q = t.replace(/^(portami|vai|andiamo|naviga|guidami|accompagnami|voglio andare|devo andare|fammi andare)\s*(verso|fino|in|a|al|alla|allo|ai|alle|all'|da|dal|dalla)?\s*/, "").trim();
+  if (!q) return;
+  searchInput.value = q;
+  $("#searchClear").classList.remove("hidden");
+  try {
+    const list = await geocode(q);
+    if (go && list[0]) { closeSearch(); addRecent(list[0]); speak(`Ti porto a ${list[0].name}`); startDirections(list[0]); }
+    else { searchInput.focus(); renderResults(list, "Nessun risultato"); }
+  } catch { toast("Ricerca non disponibile"); }
+}
+
+/* =========================================================
  * Avvio
  * ======================================================= */
 renderSheet();
@@ -1561,4 +2018,4 @@ setInterval(() => Reports.render(), 60000);
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 
 // per i test automatici
-window.__giro = { state, map, settings, Reports, snapToRoute, normOsrm, osrmText };
+window.__giro = { state, map, settings, Reports, snapToRoute, normOsrm, osrmText, voiceCommand };

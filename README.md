@@ -4,6 +4,17 @@
 
 Mappa con ricerca, percorsi in auto, bici e a piedi, navigazione con voce in italiano, traffico e segnalazioni stile Waze (polizia, incidenti, autovelox…).
 
+Funzioni intelligenti:
+- **Quando partire**: traffico previsto nelle prossime 3 ore e orario migliore per partire
+- **Tappe lungo il percorso**: benzina, ricarica, bar, ristoranti… con i minuti di deviazione, anche durante la guida
+- **Vicino a te** e **parcheggi all'arrivo**
+- **Meteo all'arrivo** con consigli (ombrello, nebbia, ghiaccio, neve)
+- **Dov'è la mia auto**: il parcheggio si salva da solo quando arrivi
+- **Tempi in tempo reale** per Casa e Lavoro nella schermata iniziale
+- **Evita pedaggi, autostrade e traghetti**
+- **Condividi l'orario di arrivo** durante la guida
+- **Comandi vocali** (🎤): «portami a casa», «benzinaio», «dov'è la mia auto», «portami in piazza Navona»
+
 **Apri sul telefono:** https://filideicristian21-tech.github.io/giro/mappa/
 
 Funziona subito, senza chiavi. Per il traffico in tempo reale e le segnalazioni condivise con tutti segui `mappa/SETUP.md` (tutto gratis).
