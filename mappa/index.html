@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Giro Mappe</title>
+<meta name="theme-color" content="#0b57d0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Giro Mappe">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map" aria-label="Mappa"></div>
+
+<!-- ===== Ricerca ===== -->
+<div id="searchWrap" class="float-card">
+  <div class="search-row">
+    <button id="menuBtn" class="icon-btn" aria-label="Impostazioni">
+      <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+    </button>
+    <input id="searchInput" type="search" placeholder="Cerca un luogo o un indirizzo" autocomplete="off" enterkeyhint="search">
+    <button id="searchClear" class="icon-btn hidden" aria-label="Cancella">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div id="searchResults" class="hidden"></div>
+</div>
+
+<!-- ===== Pulsanti laterali ===== -->
+<div id="sideBtns">
+  <button id="layersBtn" class="fab" aria-label="Livelli mappa">
+    <svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg>
+  </button>
+  <button id="compassBtn" class="fab hidden" aria-label="Orienta a nord">
+    <svg id="compassIcon" viewBox="0 0 24 24"><path d="M12 3l4 9h-8z" fill="#e53935" stroke="none"/><path d="M12 21l-4-9h8z" fill="#9aa0a6" stroke="none"/></svg>
+  </button>
+  <button id="locateBtn" class="fab" aria-label="La mia posizione">
+    <svg viewBox="0 0 24 24"><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
+  </button>
+</div>
+
+<button id="reportBtn" class="fab report-fab" aria-label="Segnala">
+  <svg viewBox="0 0 24 24"><path d="M12 3l10 18H2L12 3z"/><path d="M12 10v5M12 18v.5"/></svg>
+</button>
+
+<!-- ===== Navigazione: banner manovra ===== -->
+<div id="navBanner" class="hidden">
+  <div class="nav-main">
+    <div id="navArrow" class="nav-arrow"></div>
+    <div class="nav-text">
+      <div id="navDist" class="nav-dist">—</div>
+      <div id="navStreet" class="nav-street">—</div>
+    </div>
+  </div>
+  <div id="navThen" class="nav-then hidden"></div>
+  <div id="navAlert" class="nav-alert hidden"></div>
+</div>
+
+<div id="speedBubble" class="hidden">
+  <div id="speedVal">0</div><div class="speed-unit">km/h</div>
+</div>
+
+<button id="recenterBtn" class="pill-btn hidden">
+  <svg viewBox="0 0 24 24"><path d="M12 2l7 19-7-4-7 4z" fill="currentColor"/></svg>Ricentra
+</button>
+
+<!-- ===== Bottom sheet ===== -->
+<div id="sheet" class="sheet">
+  <div class="sheet-grip"></div>
+  <div id="sheetBody"></div>
+</div>
+
+<!-- ===== Modale generica ===== -->
+<div id="modalBack" class="modal-back hidden">
+  <div id="modal" class="modal" role="dialog" aria-modal="true"></div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="vendor/maplibre-gl.js"></script>
+<script src="../firebase-config.js"></script>
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
