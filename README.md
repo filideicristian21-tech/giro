@@ -9,7 +9,9 @@ Funzioni intelligenti:
 - **Tappe lungo il percorso**: benzina, ricarica, bar, ristoranti… con i minuti di deviazione, anche durante la guida
 - **Vicino a te** e **parcheggi all'arrivo**
 - **Meteo all'arrivo** con consigli (ombrello, nebbia, ghiaccio, neve)
-- **Dov'è la mia auto**: il parcheggio si salva da solo quando arrivi
+- **Dov'è la mia auto**: sticker dell'auto sulla mappa; il parcheggio si salva da solo quando arrivi, quando chiudi la guida o quando l'app capisce che hai smesso di guidare (anche senza navigatore)
+- **Pericoli automatici** (TomTom): strade chiuse, incidenti, lavori, veicoli fermi, nebbia, ghiaccio, allagamenti; con strada chiusa sul percorso ricalcola da solo
+- **Autovelox** sempre sulla mappa, con avviso «Rallenta» se superi il limite
 - **Tempi in tempo reale** per Casa e Lavoro nella schermata iniziale
 - **Evita pedaggi, autostrade e traghetti**
 - **Condividi l'orario di arrivo** durante la guida

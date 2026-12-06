@@ -89,7 +89,7 @@ const devId = LS.get("gm.dev") || (() => { const id = Math.random().toString(36)
 /* =========================================================
  * Impostazioni e stato
  * ======================================================= */
-const settings = Object.assign({ tomtomKey: "", voice: true, style: "standard", traffic: true, cameras: true, reports: true }, LS.get("gm.settings", {}));
+const settings = Object.assign({ tomtomKey: "", voice: true, style: "standard", traffic: true, cameras: true, reports: true, hazards: true, autoPark: true, carColor: "#1a73e8" }, LS.get("gm.settings", {}));
 const saveSettings = () => LS.set("gm.settings", settings);
 const ttKey = () => (settings.tomtomKey || (window.GIRO_MAPPE && window.GIRO_MAPPE.tomtomKey) || "").trim();
 
@@ -285,6 +285,7 @@ function onPos(p) {
   if (heading == null && state.me) heading = state.me.heading;
   state.me = { lon: c.longitude, lat: c.latitude, acc: c.accuracy || 30, speed: c.speed != null && c.speed >= 0 ? c.speed : null, heading, t: p.timestamp || Date.now() };
   if (state.nav && state.nav.sim) return; // durante la simulazione ignoro il GPS vero
+  parkDetect(state.me);
   if (state.nav) navUpdate(state.me);
   else placeMe(state.me.lon, state.me.lat, heading);
   if (firstFix) {
@@ -508,16 +509,16 @@ function placeHTML() {
       <button class="icon-btn" data-act="close" aria-label="Chiudi"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div id="wxLine" class="wx-line"></div>
-    ${p.car ? `<div class="row" style="margin-bottom:10px"><button class="btn small" data-act="car-forget">Ho ripreso l'auto</button></div>` : ""}
+    ${p.car ? carExtraHTML() : ""}
     <div class="row wrap">
       <button class="btn primary" data-act="directions"><svg viewBox="0 0 24 24"><path d="M12 2l10 10-10 10L2 12z"/><path d="M9 14v-3h5M12 8.5L14.5 11 12 13.5"/></svg>Indicazioni</button>
-      <button class="btn" data-act="fav-toggle">${ICON_STAR}${isFav ? "Salvato" : "Salva"}</button>
+      ${p.car ? "" : `<button class="btn" data-act="fav-toggle">${ICON_STAR}${isFav ? "Salvato" : "Salva"}</button>`}
       <button class="btn" data-act="share"><svg viewBox="0 0 24 24"><path d="M12 3v13M7 8l5-5 5 5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>Condividi</button>
     </div>
-    <div class="row wrap" style="margin-top:10px">
+    ${p.car ? "" : `<div class="row wrap" style="margin-top:10px">
       <button class="btn small" data-act="set-casa">${ICON_HOME}Imposta come Casa</button>
       <button class="btn small" data-act="set-lavoro">${ICON_WORK}Imposta come Lavoro</button>
-    </div>`;
+    </div>`}`;
 }
 const MODE_ICONS = {
   car: `<svg viewBox="0 0 24 24"><path d="M5 17h14v-5l-2-5H7l-2 5z"/><circle cx="7.5" cy="17" r="1.8"/><circle cx="16.5" cy="17" r="1.8"/><path d="M5 12h14"/></svg>`,
@@ -677,15 +678,15 @@ sheetEl.addEventListener("click", async (e) => {
     case "settings": openSettings(); break;
     /* ---- funzioni intelligenti ---- */
     case "cat": openCategory(CATS.find((c) => c.id === b.dataset.c), "near"); break;
-    case "car": {
-      const car = LS.get("gm.car", null);
-      if (car) showPlace({ name: "La tua auto", sub: `Parcheggiata ${ago(car.t)}${car.near ? " · " + car.near : ""}`, lon: car.lon, lat: car.lat, car: true }, true);
-      break;
-    }
+    case "car": showCarPlace(); break;
     case "car-here":
-      if (state.me) { LS.set("gm.car", { lon: state.me.lon, lat: state.me.lat, t: Date.now(), near: "" }); toast("Parcheggio salvato 🅿️"); renderSheet(); }
+      if (state.me) { parkHere(state.me, "", "manual"); renderSheet(); }
       break;
-    case "car-forget": LS.set("gm.car", null); toast("Ok, auto ripresa"); goHome(); break;
+    case "car-forget": LS.set("gm.car", null); drawCar(); toast("Ok, auto ripresa"); goHome(); break;
+    case "car-color": settings.carColor = b.dataset.c; saveSettings(); drawCar(); renderSheet(); break;
+    case "car-move":
+      if (state.me) { const c = LS.get("gm.car", null); parkHere(state.me, c && c.near, "manual", c && c.note); showCarPlace(); }
+      break;
     case "when": whenToLeave(); break;
     case "add-via": openViaPicker(); break;
     case "via-remove": state.stop = null; state.stopDone = false; calcRoutes(); break;
@@ -712,7 +713,7 @@ function showPlace(p, fly) {
   state.view = "place";
   clearRoutes();
   originMarker.remove();
-  destMarker.setLngLat([p.lon, p.lat]).addTo(map);
+  if (p.car) destMarker.remove(); else destMarker.setLngLat([p.lon, p.lat]).addTo(map); // l'auto ha già il suo sticker
   searchInput.value = p.name;
   $("#searchClear").classList.remove("hidden");
   renderSheet();
@@ -1148,6 +1149,8 @@ function startNav(sim) {
 function stopNav() {
   const nv = state.nav;
   if (nv && nv.simTimer) clearInterval(nv.simTimer);
+  // fermi la guida prima di arrivare: se eri in auto e ti sei fermato, ricordo dove
+  if (nv && !nv.sim && !nv.arrived && state.mode === "car") parkHere(nv.lastPos || state.me, state.dest && state.dest.name, "stop");
   state.nav = null;
   keepAwake(false);
   if ("speechSynthesis" in window) speechSynthesis.cancel();
@@ -1286,6 +1289,8 @@ function navUpdate(pos) {
   navAlerts(here);
   // autovelox: aggiorno ogni ~10 km
   if (settings.cameras && (!nv.lastCamFetch || haversine(nv.lastCamFetch, here) > 10000)) { nv.lastCamFetch = here; loadCameras(here); }
+  // pericoli e strade chiuse lungo il percorso
+  navIncidents(here);
   // traffico in tempo reale: cerco un percorso più veloce ogni 4 minuti
   if (r.live && !pos.sim && Date.now() - nv.lastFaster > 240000 && !nv.rerouting) { nv.lastFaster = Date.now(); checkFaster(here, remT); }
 }
@@ -1328,10 +1333,7 @@ function arrive() {
   speak("Sei arrivato a destinazione");
   // salvo da solo dove resta l'auto
   state.carSaved = false;
-  if (!nv.sim && state.mode === "car") {
-    const p = nv.lastPos || state.me;
-    if (p) { LS.set("gm.car", { lon: p.lon, lat: p.lat, t: Date.now(), near: state.dest.name }); state.carSaved = true; }
-  }
+  if (!nv.sim && state.mode === "car") state.carSaved = parkHere(nv.lastPos || state.me, state.dest.name, "arrive");
   $("#navArrow").innerHTML = arrowSVG({ type: "arrive" });
   $("#navDist").textContent = "Arrivato";
   $("#navStreet").textContent = state.dest.name;
@@ -1462,7 +1464,107 @@ async function loadCameras(center) {
     refreshNavAlerts();
   } catch (e) { console.warn("Overpass", e); }
 }
-function clearCameras() { Cameras.markers.forEach((m) => m.remove()); Cameras.markers = []; Cameras.list = []; }
+function clearCameras() { Cameras.markers.forEach((m) => m.remove()); Cameras.markers = []; Cameras.list = []; Cameras.loadedAround = null; }
+
+/* ---------- Pericoli automatici (TomTom Traffic Incidents) ---------- */
+// iconCategory TomTom → [emoji, nome, frase per la voce, colore]
+const INC = {
+  1: ["💥", "Incidente", "incidente", "#d93025"], 2: ["🌫️", "Nebbia", "nebbia", "#80868b"], 3: ["⚠️", "Pericolo", "pericolo sulla strada", "#f9ab00"],
+  4: ["🌧️", "Pioggia forte", "pioggia forte", "#4285f4"], 5: ["🧊", "Ghiaccio", "ghiaccio sulla strada", "#4fc3f7"], 7: ["🚧", "Corsia chiusa", "corsia chiusa", "#f57c00"],
+  8: ["⛔", "Strada chiusa", "strada chiusa", "#8b0000"], 9: ["🚧", "Lavori", "lavori in corso", "#f57c00"], 10: ["💨", "Vento forte", "vento forte", "#80868b"],
+  11: ["🌊", "Allagamento", "strada allagata", "#1565c0"], 14: ["🚙", "Veicolo fermo", "veicolo fermo", "#e8710a"],
+};
+const Incidents = { list: [], markers: new Map(), box: null, t: 0, busy: false };
+function clampBox(b) {
+  // TomTom accetta al massimo ~10.000 km²: se serve stringo attorno al centro
+  const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+  const kmX = 111 * Math.cos(cy * Math.PI / 180), kmY = 111;
+  const w = Math.min(b[2] - b[0], 90 / kmX), h = Math.min(b[3] - b[1], 90 / kmY);
+  return [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2];
+}
+async function loadIncidents(box) {
+  const key = ttKey();
+  if (!key || !settings.hazards || Incidents.busy) return;
+  box = clampBox(box);
+  Incidents.busy = true;
+  const fields = "{incidents{type,geometry{type,coordinates},properties{id,iconCategory,magnitudeOfDelay,events{description,iconCategory},startTime,endTime,from,to,length,delay}}}";
+  try {
+    const j = await fetchJSON(`https://api.tomtom.com/traffic/services/5/incidentDetails?key=${encodeURIComponent(key)}&bbox=${box.map((x) => x.toFixed(5)).join(",")}&fields=${encodeURIComponent(fields)}&language=it-IT&timeValidityFilter=present`, { timeout: 15000 });
+    const list = [];
+    for (const f of j.incidents || []) {
+      const p = f.properties || {};
+      const def = INC[p.iconCategory];
+      if (!def || !f.geometry) continue; // le code normali le mostra già la linea del traffico
+      const g = f.geometry;
+      const line = g.type === "Point" ? [g.coordinates] : g.type === "LineString" ? g.coordinates : [];
+      if (!line.length) continue;
+      list.push({ id: p.id, cat: p.iconCategory, e: def[0], label: def[1], say: def[2], c: def[3], line, lon: line[0][0], lat: line[0][1],
+        desc: (p.events && p.events[0] && p.events[0].description) || "", from: p.from || "", to: p.to || "", delay: p.delay || 0, end: p.endTime || "" });
+    }
+    Incidents.list = list; Incidents.box = box; Incidents.t = Date.now();
+    renderIncidents();
+    refreshNavAlerts();
+  } catch (e) { console.warn("Incidenti TomTom", e); }
+  finally { Incidents.busy = false; }
+}
+function renderIncidents() {
+  const vis = settings.hazards ? Incidents.list : [];
+  const ids = new Set(vis.map((i) => i.id));
+  for (const [id, m] of Incidents.markers) if (!ids.has(id)) { m.remove(); Incidents.markers.delete(id); }
+  for (const it of vis) {
+    if (Incidents.markers.has(it.id)) continue;
+    const el = document.createElement("div");
+    el.className = "rep-mk inc-mk"; el.style.background = it.c; el.textContent = it.e; el.title = it.label;
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); openIncidentInfo(it.id); });
+    Incidents.markers.set(it.id, new maplibregl.Marker({ element: el }).setLngLat([it.lon, it.lat]).addTo(map));
+  }
+}
+function clearIncidents() { Incidents.list = []; Incidents.box = null; renderIncidents(); }
+function openIncidentInfo(id) {
+  const it = Incidents.list.find((x) => x.id === id);
+  if (!it) return;
+  const end = it.end ? new Date(it.end) : null;
+  const endTxt = end && !isNaN(end) && end - Date.now() < 30 * 86400000 ? (end.toDateString() === new Date().toDateString() ? `fino alle ${fmtClock(end)}` : `fino al ${end.toLocaleDateString("it-IT", { day: "numeric", month: "long" })}`) : "";
+  openModal(`<h2>${it.e} ${esc(it.label)}</h2>
+    ${it.desc && it.desc.toLowerCase() !== it.label.toLowerCase() ? `<p style="color:var(--text)">${esc(it.desc)}</p>` : ""}
+    ${it.from || it.to ? `<p>${esc([it.from, it.to].filter(Boolean).join(" → "))}</p>` : ""}
+    <p>${[it.delay > 60 ? `Ritardo circa ${fmtDur(it.delay)}` : "", endTxt].filter(Boolean).map(esc).join(" · ") || "Informazione in tempo reale"}</p>
+    <p style="font-size:12px">Fonte: TomTom Traffic, aggiornato automaticamente.</p>
+    <button class="btn" style="width:100%" data-close>Chiudi</button>`);
+}
+// fuori dalla guida: carico pericoli e autovelox della zona che stai guardando
+let areaT = 0;
+map.on("moveend", () => {
+  clearTimeout(areaT);
+  areaT = setTimeout(() => {
+    if (state.nav) return;
+    const z = map.getZoom(), c = map.getCenter(), center = [c.lng, c.lat];
+    if (settings.hazards && z >= 9.5 && ttKey()) {
+      const b = map.getBounds(), box = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+      const inside = Incidents.box && box[0] >= Incidents.box[0] && box[1] >= Incidents.box[1] && box[2] <= Incidents.box[2] && box[3] <= Incidents.box[3];
+      if (!inside || Date.now() - Incidents.t > 180000) {
+        // allargo un po' così spostando la mappa non ricarico subito
+        const pw = (box[2] - box[0]) * 0.5, ph = (box[3] - box[1]) * 0.5;
+        loadIncidents([box[0] - pw, box[1] - ph, box[2] + pw, box[3] + ph]);
+      }
+    }
+    if (settings.cameras && z >= 11 && (!Cameras.loadedAround || haversine(Cameras.loadedAround, center) > 12000)) { Cameras.loadedAround = center; loadCameras(center); }
+  }, 700);
+});
+// durante la guida: pericoli sui prossimi ~40 km del percorso, ogni 3 minuti
+function navIncidents(here) {
+  const nv = state.nav;
+  if (!settings.hazards || !ttKey() || nv.sim && nv.incDone) return;
+  if (nv.lastIncFetch && Date.now() - nv.lastIncT < 180000 && haversine(nv.lastIncFetch, here) < 8000) return;
+  nv.lastIncFetch = here; nv.lastIncT = Date.now(); nv.incDone = true;
+  const c = nv.route.coords;
+  let d = 0, b = [here[0], here[1], here[0], here[1]];
+  for (let i = Math.max(1, nv.idx); i < c.length && d < 40000; i++) {
+    d += haversine(c[i - 1], c[i]);
+    b = [Math.min(b[0], c[i][0]), Math.min(b[1], c[i][1]), Math.max(b[2], c[i][0]), Math.max(b[3], c[i][1])];
+  }
+  loadIncidents([b[0] - 0.02, b[1] - 0.02, b[2] + 0.02, b[3] + 0.02]);
+}
 
 // posizioni lungo il percorso delle cose da segnalare durante la guida
 function refreshNavAlerts() {
@@ -1471,29 +1573,55 @@ function refreshNavAlerts() {
   const r = nv.route;
   const items = [];
   for (const rep of Reports.visible()) items.push({ key: "r" + rep.id, lon: rep.lon, lat: rep.lat, e: (REP[rep.type] || REP.pericolo).e, label: (REP[rep.type] || REP.pericolo).label, say: (REP[rep.type] || REP.pericolo).say });
-  for (const c of Cameras.list) items.push({ key: "c" + c.id, lon: c.lon, lat: c.lat, e: "📷", label: "Autovelox" + (c.max ? ` · limite ${c.max}` : ""), say: "autovelox" + (c.max && /^\d+$/.test(c.max) ? `, limite ${c.max}` : "") });
+  for (const c of Cameras.list) items.push({ key: "c" + c.id, lon: c.lon, lat: c.lat, e: "📷", label: "Autovelox" + (c.max ? ` · limite ${c.max}` : ""), say: "autovelox" + (c.max && /^\d+$/.test(c.max) ? `, limite ${c.max}` : ""), max: /^\d+$/.test(c.max) ? +c.max : 0 });
   nv.alertItems = items.map((it) => {
     const s = snapToRoute(r, [it.lon, it.lat], null);
     return s && s.dist < 40 ? { ...it, along: s.along } : null;
   }).filter(Boolean);
+  // pericoli TomTom: possono essere tratti lunghi, prendo il primo punto che tocca il percorso
+  if (settings.hazards) for (const inc of Incidents.list) {
+    const step = Math.max(1, Math.ceil(inc.line.length / 12));
+    let best = null;
+    for (let i = 0; i < inc.line.length; i += step) {
+      const s = snapToRoute(r, inc.line[i], null);
+      if (s && s.dist < 35 && (!best || s.along < best)) best = s.along;
+    }
+    if (best != null) nv.alertItems.push({ key: "t" + inc.id, lon: inc.lon, lat: inc.lat, e: inc.e, label: inc.label + (inc.delay > 60 ? ` · +${fmtDur(inc.delay)}` : ""), say: inc.say, along: best, closed: inc.cat === 8, incId: inc.id });
+  }
   nv.alertRoute = r;
+  nv.alertN = Incidents.list.length + Cameras.list.length + Reports.list.length;
 }
 function navAlerts() {
   const nv = state.nav;
   if (!nv) return;
   if (nv.alertRoute !== nv.route) refreshNavAlerts();
   const ahead = (nv.alertItems || []).map((a) => ({ ...a, d: a.along - nv.along })).filter((a) => a.d > -20).sort((a, b) => a.d - b.d);
-  const warnAt = state.mode === "car" ? 600 : 150;
-  const a = ahead.find((x) => x.d < warnAt);
+  // strada chiusa sul percorso: con il traffico in tempo reale cerco subito un'alternativa
+  const closed = ahead.find((x) => x.closed && x.d > 150 && x.d < 25000);
+  nv.closedSeen = nv.closedSeen || {};
+  if (closed && !nv.closedSeen[closed.key] && !nv.rerouting && nv.lastPos) {
+    nv.closedSeen[closed.key] = true;
+    if (nv.route.live && !nv.sim) { speak(`Strada chiusa sul percorso tra ${voiceDist(closed.d)}. Cerco un'alternativa.`); nv.alerted[closed.key] = true; reroute(nv.lastPos); return; }
+  }
+  const warnAt = state.mode === "car" ? (nv.lastPos && (nv.lastPos.speed || 0) > 25 ? 1000 : 600) : 150;
+  const a = ahead.find((x) => x.d < (x.closed ? 2500 : warnAt));
   const box = $("#navAlert");
   if (a) {
-    box.innerHTML = `<span class="al-ico">${a.e}</span><span>${esc(a.label)}</span><span style="margin-left:auto;color:var(--muted)">${a.d > 0 ? fmtDist(a.d) : "qui"}</span>`;
+    const kmh = nv.lastPos && nv.lastPos.speed != null ? nv.lastPos.speed * 3.6 : 0;
+    const fast = a.max && kmh > a.max + 4;
+    box.innerHTML = `<span class="al-ico">${a.e}</span><span>${esc(a.label)}${fast ? ` · <b>rallenta</b>` : ""}</span><span style="margin-left:auto;color:var(--muted)">${a.d > 0 ? fmtDist(a.d) : "qui"}</span>`;
     box.classList.remove("hidden");
+    box.classList.toggle("danger", !!(fast || a.closed));
     if (!nv.alerted[a.key] && a.d > 0) {
       nv.alerted[a.key] = true;
       setTimeout(() => speak(`Attenzione, ${a.say} tra ${voiceDist(a.d)}`, false), 1200);
     }
-  } else box.classList.add("hidden");
+    // autovelox e stai andando troppo forte: avviso deciso, una volta sola
+    if (fast && a.d < 400 && !nv.alerted[a.key + ":fast"]) {
+      nv.alerted[a.key + ":fast"] = true;
+      speak(`Rallenta! Autovelox, limite ${a.max}. Stai andando a ${Math.round(kmh)}.`, false);
+    }
+  } else { box.classList.add("hidden"); box.classList.remove("danger"); }
 }
 
 /* ---------- modale ---------- */
@@ -1555,7 +1683,8 @@ $("#layersBtn").onclick = () => {
     </div>
     <label class="switch-row"><span>Traffico in tempo reale<small>${key ? "Dati TomTom" : "Richiede una chiave TomTom gratuita (menu ☰)"}</small></span><span class="switch"><input type="checkbox" data-set="traffic" ${settings.traffic && key ? "checked" : ""} ${key ? "" : "disabled"}><i></i></span></label>
     <label class="switch-row"><span>Segnalazioni<small>Polizia, incidenti, pericoli…</small></span><span class="switch"><input type="checkbox" data-set="reports" ${settings.reports ? "checked" : ""}><i></i></span></label>
-    <label class="switch-row" style="border:0"><span>Autovelox fissi<small>Avvisi durante la guida (OpenStreetMap)</small></span><span class="switch"><input type="checkbox" data-set="cameras" ${settings.cameras ? "checked" : ""}><i></i></span></label>
+    <label class="switch-row"><span>Pericoli e strade chiuse<small>${key ? "Incidenti, lavori, veicoli fermi, nebbia, ghiaccio (TomTom, automatico)" : "Richiede la chiave TomTom"}</small></span><span class="switch"><input type="checkbox" data-set="hazards" ${settings.hazards && key ? "checked" : ""} ${key ? "" : "disabled"}><i></i></span></label>
+    <label class="switch-row" style="border:0"><span>Autovelox fissi<small>Sulla mappa e avvisi in guida, con «rallenta» se superi il limite</small></span><span class="switch"><input type="checkbox" data-set="cameras" ${settings.cameras ? "checked" : ""}><i></i></span></label>
     ${key ? "" : `<button class="btn" style="width:100%;margin-top:8px" data-open-settings>Attiva il traffico in tempo reale</button>`}`);
 };
 $("#modal").addEventListener("change", (e) => {
@@ -1565,6 +1694,8 @@ $("#modal").addEventListener("change", (e) => {
   if (s === "traffic") applyStyle(settings.style);
   if (s === "reports") Reports.render();
   if (s === "cameras" && !settings.cameras) clearCameras();
+  if (s === "cameras" && settings.cameras) map.fire("moveend");
+  if (s === "hazards") { if (settings.hazards) { Incidents.t = 0; map.fire("moveend"); } else clearIncidents(); refreshNavAlerts(); }
   if (s.startsWith("avoid")) { homeEta.clear(); if (state.view === "route") calcRoutes(); }
 });
 $("#modal").addEventListener("click", (e) => {
@@ -1589,6 +1720,7 @@ function openSettings() {
     <button class="btn primary" id="ttSave" style="width:100%">Salva chiave</button>
     <div class="section-t">Guida</div>
     <label class="switch-row"><span>Indicazioni vocali</span><span class="switch"><input type="checkbox" data-set="voice" ${settings.voice ? "checked" : ""}><i></i></span></label>
+    <label class="switch-row"><span>Ricorda dove parcheggi<small>Quando smetti di guidare salvo da solo la posizione dell'auto</small></span><span class="switch"><input type="checkbox" data-set="autoPark" ${settings.autoPark ? "checked" : ""}><i></i></span></label>
     <div class="section-t">Percorsi in auto</div>
     ${avoidSwitches()}
     <div class="section-t">Segnalazioni</div>
@@ -1874,7 +2006,7 @@ async function fillWeather(lon, lat, when, label) {
     const el2 = $("#wxLine");
     if (!el2) return;
     const [ico, txt] = WMO(w.code);
-    const tip = wxAdvice(w);
+    const tip = label === "Adesso" ? wxAdvice(w).replace(/ all'arrivo/g, "").replace("Possibile neve:", "Neve:") : wxAdvice(w);
     el2.innerHTML = `${ico} ${esc(label)}: <b>${w.temp}°</b>${txt ? ", " + txt : ""}${w.pop != null && w.pop >= 30 ? (/pioggi|temporale/.test(txt) ? ` · probabilità ${w.pop}%` : ` · pioggia ${w.pop}%`) : ""}${tip ? `<div class="wx-tip">${esc(tip)}</div>` : ""}`;
     if (state.view === "route") state.wxTip = tip ? tip.replace("all'arrivo", "a destinazione") : "";
   } catch {}
@@ -1968,7 +2100,7 @@ async function voiceCommand(raw) {
   if (/(auto|macchina)/.test(t) && /(dove|trova|parchegg|lasciat)/.test(t)) {
     searchInput.value = "";
     const car = LS.get("gm.car", null);
-    if (car) { speak("Ecco dove hai lasciato l'auto"); showPlace({ name: "La tua auto", sub: `Parcheggiata ${ago(car.t)}`, lon: car.lon, lat: car.lat, car: true }, true); }
+    if (car) { speak("Ecco dove hai lasciato l'auto"); showCarPlace(); }
     else speak("Non ho un parcheggio salvato");
     return;
   }
@@ -1992,6 +2124,106 @@ async function voiceCommand(raw) {
     else { searchInput.focus(); renderResults(list, "Nessun risultato"); }
   } catch { toast("Ricerca non disponibile"); }
 }
+
+/* ---------- Dov'è la mia auto: sticker sulla mappa e parcheggio automatico ---------- */
+const CAR_COLORS = ["#1a73e8", "#d93025", "#188038", "#f9ab00", "#202124", "#ffffff", "#9334e6"];
+function carStickerSVG(color) {
+  const body = "M5 27c0-4 2.5-6 6-6.6l8.5-1.4 7.2-7.6c1.5-1.6 3.4-2.4 5.6-2.4h11.2c2.6 0 4.8 1.2 6.2 3.3l4.6 6.9 4.2.9c3.1.7 4.5 2.8 4.5 5.4v4.6c0 1.6-1.3 2.9-2.9 2.9H7.9C6.3 33 5 31.7 5 30.1z";
+  return `<svg viewBox="0 0 68 46" aria-hidden="true">
+    <g transform="rotate(-7 34 23)">
+      <path d="${body}" fill="#fff" stroke="#fff" stroke-width="7" stroke-linejoin="round"/>
+      <circle cx="19" cy="33" r="8.5" fill="#fff"/><circle cx="50" cy="33" r="8.5" fill="#fff"/>
+      <path d="${body}" fill="${color}" stroke="rgba(0,0,0,.28)" stroke-width="1"/>
+      <path d="M28.5 18.6l5.3-5.6c.9-.9 2-1.4 3.2-1.4h4.3v7z" fill="#cfe3ff" opacity=".95"/>
+      <path d="M44.5 11.6h3c1.6 0 3 .8 3.9 2.1l3.3 4.9h-10.2z" fill="#cfe3ff" opacity=".95"/>
+      <path d="M8 24.5h5" stroke="#fff3b0" stroke-width="2.4" stroke-linecap="round"/>
+      <circle cx="19" cy="33" r="5.6" fill="#202124"/><circle cx="19" cy="33" r="2.2" fill="#bdc1c6"/>
+      <circle cx="50" cy="33" r="5.6" fill="#202124"/><circle cx="50" cy="33" r="2.2" fill="#bdc1c6"/>
+    </g>
+    <circle cx="58" cy="9" r="8" fill="#1a73e8" stroke="#fff" stroke-width="2.5"/>
+    <text x="58" y="13" text-anchor="middle" font-size="11" font-weight="800" style="fill:#fff;stroke:none" font-family="system-ui,sans-serif">P</text>
+  </svg>`;
+}
+let carMk = null;
+function drawCar() {
+  const car = LS.get("gm.car", null);
+  if (!car) { if (carMk) { carMk.remove(); carMk = null; } return; }
+  if (!carMk) {
+    const el = document.createElement("button");
+    el.className = "car-sticker"; el.setAttribute("aria-label", "La tua auto");
+    el.addEventListener("click", (ev) => { ev.stopPropagation(); showCarPlace(); });
+    carMk = new maplibregl.Marker({ element: el, anchor: "bottom" });
+  }
+  carMk.getElement().innerHTML = carStickerSVG(settings.carColor);
+  carMk.setLngLat([car.lon, car.lat]).addTo(map);
+}
+function showCarPlace() {
+  const car = LS.get("gm.car", null);
+  if (!car) { toast("Non ho un parcheggio salvato"); return; }
+  showPlace({ name: "La tua auto", sub: `Parcheggiata ${ago(car.t)}${car.near ? " · vicino a " + car.near : ""}`, lon: car.lon, lat: car.lat, car: true }, true);
+}
+function carExtraHTML() {
+  const car = LS.get("gm.car", null);
+  if (!car) return "";
+  const d = state.me ? haversine([state.me.lon, state.me.lat], [car.lon, car.lat]) : null;
+  const why = { arrive: "Salvata quando sei arrivato", stop: "Salvata quando hai chiuso la guida", auto: "Riconosciuta da sola quando ti sei fermato", manual: "Salvata da te" }[car.why] || "Salvata";
+  return `<div class="car-card">${carStickerSVG(settings.carColor)}
+      <div><b>${d != null ? (d < 25 ? "Sei vicino all'auto" : `${fmtDist(d)} · circa ${fmtDur(d / 1.3)} a piedi`) : "Posizione salvata"}</b><small>${why} alle ${fmtClock(new Date(car.t))}</small></div></div>
+    <input class="car-note" id="carNote" placeholder="Nota: es. piano -2, posto 45" value="${esc(car.note || "")}" maxlength="80" autocomplete="off">
+    <div class="car-colors"><span>Sticker</span>${CAR_COLORS.map((c) => `<button class="car-col ${settings.carColor === c ? "on" : ""}" data-act="car-color" data-c="${c}" style="background:${c}" aria-label="Colore ${c}"></button>`).join("")}</div>
+    <div class="row" style="margin-bottom:10px"><button class="btn small" data-act="car-move">📍 L'auto è qui</button><button class="btn small" data-act="car-forget">Ho ripreso l'auto</button></div>`;
+}
+body.addEventListener("input", (e) => {
+  if (e.target.id !== "carNote") return;
+  const c = LS.get("gm.car", null);
+  if (c) { c.note = e.target.value.slice(0, 80); LS.set("gm.car", c); }
+});
+// salva il parcheggio; why = arrive | stop | auto | manual
+function parkHere(p, near, why, note) {
+  if (!p) return false;
+  // chiudi la guida mentre sei ancora in movimento: non è un parcheggio (lo riconosco dopo, quando ti fermi)
+  if (why === "stop" && p.speed != null && p.speed > 3) return false;
+  const old = LS.get("gm.car", null);
+  LS.set("gm.car", { lon: p.lon, lat: p.lat, t: Date.now(), near: near || "", note: note != null ? note : "", why });
+  PARK.done = true;
+  drawCar();
+  if (why === "auto" || why === "stop") toast("🅿️ Ho salvato dove hai lasciato l'auto", 3500);
+  else if (why === "manual") toast(old ? "Posizione dell'auto aggiornata 🅿️" : "Parcheggio salvato 🅿️");
+  if (state.view === "home") renderSheet();
+  return true;
+}
+// riconosce da solo quando smetti di guidare: eri sopra i 25 km/h e ti fermi (o ti allontani a piedi)
+const PARK = { driveSince: 0, lastDrive: 0, stopAt: 0, stopPos: null, last: null, done: true };
+function parkDetect(me) {
+  if (!settings.autoPark) return;
+  const now = me.t || Date.now();
+  let v = me.speed;
+  if (v == null && PARK.last) { const dt = (now - PARK.last.t) / 1000; if (dt > 0.8) v = haversine([PARK.last.lon, PARK.last.lat], [me.lon, me.lat]) / dt; }
+  PARK.last = { lon: me.lon, lat: me.lat, t: now };
+  if (v == null || me.acc > 60) return;
+  if (v > 7) {
+    if (!PARK.driveSince || now - PARK.lastDrive > 120000) PARK.driveSince = now;
+    PARK.lastDrive = now; PARK.stopAt = 0; PARK.stopPos = null; PARK.done = false;
+    return;
+  }
+  if (PARK.done || now - PARK.driveSince < 90000) return; // almeno un minuto e mezzo di guida
+  if (v < 1.2 && !PARK.stopAt) { PARK.stopAt = now; PARK.stopPos = { lon: me.lon, lat: me.lat, speed: 0 }; }
+  if (!PARK.stopAt) return;
+  const walked = haversine([PARK.stopPos.lon, PARK.stopPos.lat], [me.lon, me.lat]) > 40 && v < 2.5;
+  if (now - PARK.stopAt > 240000 || walked) {
+    PARK.done = true;
+    if (state.nav && !state.nav.arrived) return; // in navigazione ci pensano l'arrivo o la fine della guida
+    parkHere(PARK.stopPos, "", "auto");
+  }
+}
+// chiudi l'app (o blocchi il telefono) appena dopo aver guidato e sei fermo: salvo lì
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "hidden" || !settings.autoPark || PARK.done || !state.me) return;
+  if (state.nav && state.nav.sim) return;
+  const stopped = state.me.speed == null ? PARK.stopAt : state.me.speed < 2;
+  if (Date.now() - PARK.lastDrive < 180000 && Date.now() - PARK.driveSince > 90000 && stopped) parkHere(state.me, state.dest && state.dest.name, "auto");
+});
+drawCar();
 
 /* =========================================================
  * Avvio
@@ -2018,4 +2250,4 @@ setInterval(() => Reports.render(), 60000);
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 
 // per i test automatici
-window.__giro = { state, map, settings, Reports, snapToRoute, normOsrm, osrmText, voiceCommand };
+window.__giro = { state, map, settings, Reports, snapToRoute, normOsrm, osrmText, voiceCommand, parkDetect, Incidents, Cameras };
