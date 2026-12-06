@@ -252,3 +252,6 @@ body.navigating .wx-chip { top: auto; left: 86px; bottom: calc(var(--sheet-h) + 
 @media (prefers-reduced-motion: reduce) { .limit-sign.blink { animation: none; } }
 .tr-leg { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .tr-leg i { display: inline-block; width: 14px; height: 5px; border-radius: 3px; margin-left: 4px; }
+.geo-help { font-size: 13.5px; line-height: 1.45; background: #fef7e0; color: #3c2f00; border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; }
+.geo-help ol { margin: 6px 0 0; padding-left: 18px; }
+.geo-help li { margin-bottom: 4px; }

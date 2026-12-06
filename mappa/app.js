@@ -314,8 +314,25 @@ function startGeo() {
   if (geoWatch != null) return;
   geoWatch = navigator.geolocation.watchPosition(onPos, onGeoErr, { enableHighAccuracy: true, maximumAge: 1000, timeout: 25000 });
 }
+let geoLowAcc = false, geoErrCode = 0;
 function onGeoErr(e) {
-  if (e.code === 1) toast("Consenti l'accesso alla posizione per usare il navigatore", 4000);
+  geoErrCode = e.code;
+  if (e.code === 1) {
+    toast("Posizione bloccata: consentila nelle impostazioni (vedi il pannello)", 5000);
+  } else if (!geoLowAcc) {
+    // GPS preciso non disponibile (al chiuso, o segnale debole): riprovo con la posizione approssimata
+    geoLowAcc = true;
+    if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
+    geoWatch = navigator.geolocation.watchPosition(onPos, onGeoErr, { enableHighAccuracy: false, maximumAge: 30000, timeout: 30000 });
+  } else toast("Non riesco a trovare la posizione: controlla che la Localizzazione sia attiva", 5000);
+  if (state.view === "route" && !state.me) calcRoutes();
+}
+function geoHelpHTML() {
+  if (geoErrCode === 1) return `<div class="geo-help"><b>La posizione è bloccata per questo sito.</b>
+    <ol><li>iPhone: <i>Impostazioni → Privacy e sicurezza → Localizzazione</i>: attivala e metti <i>Siti web di Safari</i> su «Mentre usi l'app».</li>
+    <li>In Safari tocca <b>aA</b> nella barra dell'indirizzo → <i>Impostazioni sito web</i> → <i>Posizione</i> → <b>Consenti</b>.</li>
+    <li>Ricarica la pagina.</li></ol></div>`;
+  return `<div class="geo-help">Controlla che la <b>Localizzazione</b> del telefono sia attiva. Al chiuso il GPS può metterci qualche secondo.</div>`;
 }
 function onPos(p) {
   const c = p.coords;
@@ -573,7 +590,7 @@ function routeHTML() {
   const from = state.origin ? state.origin.name : state.me ? "La tua posizione" : "Scegli la partenza";
   let list = "";
   if (state.loadingRoutes) list = `<div class="sh-sub" style="padding:18px 0">Calcolo del percorso…</div>`;
-  else if (state.routeErr) list = `<div class="sh-sub" style="padding:12px 0;color:var(--red)">${esc(state.routeErr)}</div><button class="btn" data-act="retry">Riprova</button>`;
+  else if (state.routeErr) list = `<div class="sh-sub" style="padding:12px 0;color:var(--red)">${esc(state.routeErr)}</div>${!state.me && !state.origin ? geoHelpHTML() : ""}<button class="btn" data-act="retry">Riprova</button>`;
   else if (state.routes.length) {
     const best = Math.min(...state.routes.map((r) => r.duration));
     list = state.routes.map((r, i) => {
@@ -697,7 +714,10 @@ sheetEl.addEventListener("click", async (e) => {
     case "mode":
       state.mode = b.dataset.m; LS.set("gm.mode", state.mode); calcRoutes(); break;
     case "sel-route": selectRoute(+b.dataset.i); break;
-    case "retry": calcRoutes(); break;
+    case "retry":
+      // riprovo anche ad accendere il GPS (dopo che hai dato il permesso)
+      if (!state.me) { if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch); geoWatch = null; geoLowAcc = false; startGeo(); }
+      calcRoutes(); break;
     case "pick-origin":
       state.pickOrigin = true;
       searchInput.value = "";
@@ -989,7 +1009,7 @@ async function calcRoutes() {
   state.routes = []; state.routeErr = null; drawRoutes();
   if (!from) {
     state.loadingRoutes = false;
-    state.routeErr = "Posizione non disponibile. Attiva il GPS oppure tocca «Scegli la partenza».";
+    state.routeErr = geoErrCode === 1 ? "Posizione bloccata per questo sito." : "Sto cercando la tua posizione… Se non arriva, attiva il GPS oppure tocca «Scegli la partenza».";
     renderSheet();
     // riprova appena arriva la posizione
     const seq = ++routeSeq;
@@ -2172,7 +2192,13 @@ async function voiceCommand(raw) {
 }
 
 /* ---------- Temperatura in tempo reale ---------- */
-const wxChip = $("#wxChip");
+// se il telefono ha ancora la pagina vecchia in memoria, creo io gli elementi nuovi (così l'app non si blocca)
+function ensureEl(id, tag, cls, html) {
+  let el = document.getElementById(id);
+  if (!el) { el = document.createElement(tag); el.id = id; el.className = cls; if (html) el.innerHTML = html; document.body.appendChild(el); }
+  return el;
+}
+const wxChip = ensureEl("wxChip", "button", "wx-chip hidden");
 const WXNOW = { data: null, at: null, t: 0, busy: false };
 function wxIcon(code, day) { const [ico] = WMO(code); return !day && (code <= 2) ? "🌙" : ico; }
 async function updateNowWeather(force) {
@@ -2212,7 +2238,7 @@ map.on("moveend", () => { if (!state.me) updateNowWeather(); });
 
 /* ---------- Limite di velocità della strada (OpenStreetMap) ---------- */
 const SL = { ways: [], center: null, radius: 0, busy: false, cur: null, cand: null, candN: 0, lastMatch: 0, overSince: 0, said: {} };
-const limitSign = $("#limitSign");
+const limitSign = ensureEl("limitSign", "div", "limit-sign hidden", `<span id="limitVal"></span>`);
 function parseMaxspeed(v) {
   if (!v) return null;
   v = String(v).trim().toLowerCase();
