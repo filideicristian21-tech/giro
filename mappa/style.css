@@ -273,3 +273,70 @@ body.navigating .wx-chip { top: auto; left: 86px; bottom: calc(var(--sheet-h) + 
 .nav-lanes .lane.on { background: rgba(255,255,255,.16); }
 .nav-lanes .lane svg { width: 32px; height: 32px; }
 .nav-lanes .lane + .lane { border-left: 2px dashed rgba(255,255,255,.35); border-radius: 0 8px 8px 0; }
+
+/* ---------- Funzioni in più ---------- */
+.set-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 4px 0 14px; }
+.set-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; border: 0; border-radius: 14px; background: var(--chip); color: var(--text); font: inherit; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; min-height: 44px; }
+.set-tile .emo { font-size: 22px; }
+.tl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+.tl { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 7px; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+.tl.walk { background: var(--chip); color: var(--muted); font-weight: 600; }
+.tl-sep { color: var(--muted); font-size: 12px; }
+.tt-legs { margin: 6px 0 10px; border-left: 3px solid var(--line); padding-left: 12px; }
+.tt-leg { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; font-size: 14px; }
+.tt-leg b { display: block; font-weight: 600; }
+.tt-leg small { display: block; color: var(--muted); font-size: 12.5px; margin: 2px 0; }
+.tt-leg.walk { color: var(--muted); }
+.tt-ico { font-size: 18px; width: 26px; text-align: center; flex: none; }
+.tt-badge { flex: none; padding: 3px 8px; border-radius: 8px; font-weight: 700; font-size: 13px; white-space: nowrap; }
+.live { color: var(--green); font-weight: 600; }
+.trip-card, .trip-sum, .st-hero { display: flex; gap: 12px; align-items: flex-start; background: #e8f0fe; border-radius: 14px; padding: 10px 12px; margin: 0 0 12px; }
+.trip-card .emo { font-size: 24px; }
+.trip-card b, .trip-sum b, .st-hero b { display: block; font-size: 14.5px; }
+.trip-card small, .trip-sum small, .st-hero small { display: block; color: var(--muted); font-size: 12.5px; margin: 2px 0 8px; }
+.trip-sum { background: var(--chip); align-items: center; margin-top: 10px; }
+.trip-sum small, .st-hero small { margin-bottom: 0; }
+.tp-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.tp-row > div { flex: 1; min-width: 0; }
+.tp-row b { display: block; font-size: 14px; }
+.tp-row small { display: block; color: var(--muted); font-size: 12.5px; }
+.tp-row.me { background: #e8f0fe; border-radius: 10px; padding: 9px 8px; }
+.tp-t { width: 46px; flex: none; font-weight: 700; font-variant-numeric: tabular-nums; }
+.score { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 15px; color: #fff; background: var(--green); }
+.score.mid { background: #e8a200; }
+.score.bad { background: var(--red); }
+.score.big { width: 58px; height: 58px; font-size: 21px; }
+.park-timer { background: #fef7e0; border-radius: 14px; padding: 10px 12px; margin-bottom: 10px; font-size: 14px; color: #3c2f00; }
+.park-timer .chip { background: #fff; }
+.park-time { font: inherit; font-size: 16px; border: 0; background: transparent; color: inherit; padding: 0; width: 84px; }
+.place-extra { font-size: 14px; color: var(--muted); margin: -4px 0 10px; }
+.steps { padding-left: 18px; margin: 6px 0 12px; font-size: 14px; line-height: 1.5; color: var(--text); }
+.steps li { margin-bottom: 6px; }
+.steps code { font-size: 12px; background: var(--chip); padding: 2px 5px; border-radius: 5px; word-break: break-all; }
+.music-bar { display: flex; align-items: center; gap: 8px; background: var(--chip); border-radius: 14px; padding: 6px 8px 6px 12px; margin-bottom: 10px; min-height: 44px; }
+.music-bar .mb-ico { font-size: 18px; }
+.mb-txt { flex: 1; min-width: 0; }
+.mb-txt b, .mb-txt small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mb-txt b { font-size: 14px; }
+.mb-txt small { font-size: 12px; color: var(--muted); }
+.mb-btn { width: 40px; height: 40px; border: 0; border-radius: 50%; background: var(--bg); font-size: 17px; cursor: pointer; flex: none; }
+.mb-open { flex: 1; color: #1db954; font-weight: 700; text-decoration: none; font-size: 15px; }
+.mic-fab { display: none; position: absolute; right: 12px; bottom: calc(var(--sheet-h) + 86px); z-index: 15; width: 54px; height: 54px; border: 0; border-radius: 50%; background: var(--bg); box-shadow: var(--shadow); place-items: center; cursor: pointer; transition: bottom .25s; }
+.mic-fab svg { width: 24px; height: 24px; fill: none; stroke: var(--blue); stroke-width: 2; stroke-linecap: round; }
+body.navigating .mic-fab { display: grid; }
+.mic-fab.listening { background: var(--red); animation: pulse 1.2s ease-in-out infinite; }
+.mic-fab.listening svg { stroke: #fff; }
+.sos-screen { position: fixed; inset: 0; z-index: 100; background: rgba(120, 10, 10, .92); display: grid; place-items: center; padding: 20px; }
+.sos-box { background: #fff; color: #1f1f1f; border-radius: 22px; padding: 22px 18px; width: 100%; max-width: 420px; text-align: center; }
+.sos-box h2 { margin: 6px 0; font-size: 24px; }
+.sos-box p { color: #5f6368; }
+.sos-ico { font-size: 44px; }
+.sos-box .btn { display: flex; justify-content: center; width: 100%; height: 56px; margin-top: 10px; font-size: 18px; font-weight: 700; text-decoration: none; border-radius: 28px; align-items: center; }
+.sos-ok { background: var(--green); color: #fff; }
+.sos-call { background: var(--red); color: #fff; }
+.sos-msg { background: #e8f0fe; color: var(--blue); }
+@media (prefers-reduced-motion: reduce) { .mic-fab.listening { animation: none; } }
+.modal .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 10px 0 6px; }
+.modal .stats > div { background: var(--chip); border-radius: 12px; padding: 9px 10px; }
+.modal .stats small { display: block; color: var(--muted); font-size: 11.5px; }
+.modal .stats b { display: block; font-size: 16px; white-space: nowrap; }

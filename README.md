@@ -20,6 +20,16 @@ Funzioni intelligenti:
 - **Costo del viaggio**: carburante in base al consumo della tua auto + pedaggio stimato
 - **Avvisi ZTL** (OpenStreetMap): sul percorso e in guida, con orari quando disponibili
 - **Corsie agli svincoli** (TomTom) e **mappa scura automatica** di notte e nelle gallerie
+- **Mezzi pubblici**: bus, metro, tram e treni con orari (Transitous, uso non commerciale)
+- **Monopattini e bici in sharing** liberi vicino a te, con il pulsante per aprire l'app dell'operatore
+- **Viaggio lungo**: soste consigliate ogni 2 ore e meteo lungo la strada
+- **Statistiche e punteggio di guida**: km, tempo in coda, spesa, frenate brusche, velocità
+- **Parcheggi con tariffe e posti** (OpenStreetMap) e **promemoria della sosta** con avviso e calendario
+- **SOS incidente**: rileva un urto forte, chiede se stai bene e prepara 112 e messaggio al tuo contatto
+- **Assistente vocale**: «quanto manca?», «c'è traffico verso casa?», «segnala polizia»… anche a mani libere con «Ehi Giro»
+- **Punti e classifica** per chi segnala
+- **Spotify** in guida (brano e comandi)
+- **Edifici in 3D**
 - **Tempi in tempo reale** per Casa e Lavoro nella schermata iniziale
 - **Evita pedaggi, autostrade e traghetti**
 - **Condividi l'orario di arrivo** durante la guida

@@ -363,6 +363,7 @@ function onPos(p) {
   state.me = { lon: c.longitude, lat: c.latitude, acc: c.accuracy || 30, speed: c.speed != null && c.speed >= 0 ? c.speed : null, heading, t: p.timestamp || Date.now() };
   if (state.nav && state.nav.sim) return; // durante la simulazione ignoro il GPS vero
   parkDetect(state.me);
+  tripRecord(state.me);
   if (state.nav) navUpdate(state.me);
   else placeMe(state.me.lon, state.me.lat, heading);
   if (firstFix || !WXNOW.data) updateNowWeather();
@@ -588,6 +589,8 @@ function placeHTML() {
     </div>
     <div id="wxLine" class="wx-line"></div>
     ${p.car ? carExtraHTML() : ""}
+    ${p.extra ? `<div class="place-extra">${p.extra}</div>` : ""}
+    ${p.link ? `<a class="btn primary" style="width:100%;margin-bottom:10px;text-decoration:none;justify-content:center" href="${esc(p.link)}" target="_blank" rel="noopener">Apri ${esc(p.linkName || "l'app")}</a>` : ""}
     <div class="row wrap">
       <button class="btn primary" data-act="directions"><svg viewBox="0 0 24 24"><path d="M12 2l10 10-10 10L2 12z"/><path d="M9 14v-3h5M12 8.5L14.5 11 12 13.5"/></svg>Indicazioni</button>
       ${p.car ? "" : `<button class="btn" data-act="fav-toggle">${ICON_STAR}${isFav ? "Salvato" : "Salva"}</button>`}
@@ -603,7 +606,8 @@ const MODE_ICONS = {
   bike: `<svg viewBox="0 0 24 24"><circle cx="6" cy="16" r="3.5"/><circle cx="18" cy="16" r="3.5"/><path d="M6 16l4-8h5l3 8M10 8l2 8h-6M14 5h2"/></svg>`,
   foot: `<svg viewBox="0 0 24 24"><circle cx="13" cy="4.5" r="1.8"/><path d="M10 21l2-6 3 3v3M9 12l2-5 3 2 2 3M11 7l-3 3-1 3"/></svg>`,
 };
-const MODE_NAMES = { car: "Auto", bike: "Bici", foot: "A piedi" };
+const MODE_NAMES = { car: "Auto", bike: "Bici", foot: "A piedi", transit: "Mezzi" };
+MODE_ICONS.transit = `<svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="14" rx="3"/><path d="M5 11h14M8 21l2-4M16 21l-2-4"/><circle cx="8.5" cy="14" r=".9" fill="currentColor"/><circle cx="15.5" cy="14" r=".9" fill="currentColor"/></svg>`;
 function routeHTML() {
   const d = state.dest;
   const from = state.origin ? state.origin.name : state.me ? "La tua posizione" : "Scegli la partenza";
@@ -613,6 +617,7 @@ function routeHTML() {
   else if (state.routes.length) {
     const best = Math.min(...state.routes.map((r) => r.duration));
     list = state.routes.map((r, i) => {
+      if (r.transit) return transitOptHTML(r, i);
       const ratio = r.baseDuration ? r.duration / r.baseDuration : 1;
       const cls = state.mode !== "car" ? "t-ok" : ratio > 1.3 ? "t-bad" : ratio > 1.1 ? "t-mid" : "t-ok";
       const delay = r.duration - r.baseDuration;
@@ -631,7 +636,8 @@ function routeHTML() {
       list += `<div class="traffic-note"><span class="dot" style="background:${live ? "#1e8e3e" : "#9aa0a6"}"></span>${live ? "Traffico in tempo reale (TomTom)" : `Traffico stimato in base all'orario · <a href="#" data-act="settings" style="color:var(--blue)">attiva tempo reale</a>`}</div>`;
     }
     const r = state.routes[state.sel];
-    list += `<div class="row"><button class="btn go" data-act="start">Avvia</button><button class="btn" data-act="sim" title="Prova il percorso senza muoverti">Simula</button></div>
+    if (r.transit) list += transitDetailHTML(r);
+    else list += `${state.mode === "car" && r.distance > 120000 ? longTripHTML(r) : ""}<div class="row"><button class="btn go" data-act="start">Avvia</button><button class="btn" data-act="sim" title="Prova il percorso senza muoverti">Simula</button></div>
       <div class="sh-sub" style="margin:10px 0 0;text-align:center">Arrivo previsto alle ${fmtClock(new Date(Date.now() + r.duration * 1000))}</div>
       <div id="wxLine" class="wx-line center"></div>`;
   }
@@ -654,13 +660,14 @@ function routeHTML() {
       ${stopRow}
       <div class="ft-row"><svg width="16" height="16" viewBox="0 0 34 44" style="flex:none"><path d="M17 43s14-14.5 14-26A14 14 0 0 0 3 17c0 11.5 14 26 14 26z" fill="#d93025"/></svg><span>${esc(d.name)}</span></div>
     </div>
-    <div class="modes">${["car", "bike", "foot"].map((m) => `<button class="mode ${state.mode === m ? "on" : ""}" data-act="mode" data-m="${m}">${MODE_ICONS[m]}${MODE_NAMES[m]}</button>`).join("")}</div>
+    <div class="modes">${["car", "bike", "foot", "transit"].map((m) => `<button class="mode ${state.mode === m ? "on" : ""}" data-act="mode" data-m="${m}">${MODE_ICONS[m]}${MODE_NAMES[m]}</button>`).join("")}</div>
     ${smart}
     ${state.mode === "car" ? `<div id="ztlWarn"></div>` : ""}
     ${list}`;
 }
 function navHTML() {
   return `
+    ${musicSlotHTML()}
     <div class="nav-bottom">
       <button class="round-btn end" data-act="stop" aria-label="Termina"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       <div class="nav-eta">
@@ -678,6 +685,7 @@ function arrivedHTML() {
     <div class="sh-title">Sei arrivato</div>
     <div class="sh-sub">${esc(state.dest ? state.dest.name : "")}</div>
     ${state.carSaved ? `<div class="sh-sub">🅿️ Ho salvato dove hai lasciato l'auto: la ritrovi nella schermata iniziale.</div>` : ""}
+    ${tripSummaryHTML()}
     <button class="btn primary" data-act="stop" style="width:100%">Fine</button>`;
 }
 const voiceIcon = () => settings.voice
@@ -792,7 +800,7 @@ function goHome() {
 }
 function showPlace(p, fly) {
   if (!p) return;
-  state.place = { name: p.name, sub: p.sub || "", lon: p.lon, lat: p.lat, car: !!p.car };
+  state.place = { name: p.name, sub: p.sub || "", lon: p.lon, lat: p.lat, car: !!p.car, link: p.link || "", linkName: p.linkName || "", extra: p.extra || "" };
   state.view = "place";
   clearRoutes();
   originMarker.remove();
@@ -1017,6 +1025,7 @@ async function tomtomRoutes(a, b, key, opt = {}) {
   return opt.summary ? j.routes.map((r) => r.summary) : j.routes.map(normTomTom);
 }
 async function getRoutes(a, b, mode) {
+  if (mode === "transit") return transitRoutes(a, b);
   const key = ttKey();
   const via = state.stop && !state.stopDone ? [state.stop.lon, state.stop.lat] : null;
   if (key && mode === "car") {
@@ -1070,7 +1079,7 @@ async function calcRoutes() {
 function fitRoute(r) {
   const b = new maplibregl.LngLatBounds();
   r.coords.forEach((c) => b.extend(c));
-  requestAnimationFrame(() => map.fitBounds(b, { padding: mapPadding(), duration: 900, bearing: 0, pitch: 0, maxZoom: 17 }));
+  requestAnimationFrame(() => { map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 }); map.fitBounds(b, { padding: mapPadding(), duration: 900, bearing: 0, pitch: 0, maxZoom: 17 }); });
 }
 function selectRoute(i) {
   state.sel = i;
@@ -1096,6 +1105,12 @@ function lineFC(coords) {
 }
 function drawRoutes() {
   if (!map.getSource("route")) return;
+  // mezzi pubblici: disegno le singole tratte colorate al posto della linea blu
+  if (!state.nav && state.mode === "transit" && state.routes.length && state.routes[0].transit) {
+    map.getSource("route").setData(EMPTY_FC); map.getSource("routes-alt").setData(EMPTY_FC); map.getSource("route-traffic").setData(EMPTY_FC);
+    drawTransitLegs(); return;
+  }
+  drawTransitLegs();
   if (state.nav) {
     const nv = state.nav, r = nv.route;
     const rest = nv.snapPt ? [nv.snapPt, ...r.coords.slice(nv.idx + 1)] : r.coords;
@@ -1242,9 +1257,11 @@ function startNav(sim) {
   else if (state.me) navUpdate(state.me);
   else { $("#navDist").textContent = "GPS…"; $("#navStreet").textContent = "In attesa della posizione"; startGeo(); }
   refreshNavAlerts();
+  navExtras(true);
 }
 function stopNav() {
   const nv = state.nav;
+  setTimeout(() => navExtras(false), 0);
   if (nv && nv.simTimer) clearInterval(nv.simTimer);
   // fermi la guida prima di arrivare: se eri in auto e ti sei fermato, ricordo dove
   if (nv && !nv.sim && !nv.arrived && state.mode === "car") parkHere(nv.lastPos || state.me, state.dest && state.dest.name, "stop");
@@ -1544,7 +1561,7 @@ const Reports = {
         const j = await this.post({ action: "add", type, lon: rep.lon, lat: rep.lat });
         const i = this.list.findIndex((x) => x.id === j.rep.id);
         if (i >= 0) this.list[i] = j.rep; else this.list.push(j.rep);
-        if (j.merged) toast("C'era già: ho confermato la segnalazione");
+        toast(j.merged ? "C'era già: l'ho confermata · +3 punti 🏆" : "Segnalazione inviata a tutti · +10 punti 🏆");
         this.render();
         return;
       } catch (e) { console.warn(e); toast(String(e.message) === "troppe" ? "Troppe segnalazioni in poco tempo" : "Invio non riuscito: salvata solo su questo telefono"); }
@@ -1843,7 +1860,8 @@ $("#modal").addEventListener("change", (e) => {
   const s = e.target.dataset.set;
   if (!s) return;
   settings[s] = e.target.checked; saveSettings();
-  if (s === "traffic" || s === "autoNight") applyStyle(settings.style);
+  if (s === "traffic" || s === "autoNight" || s === "build3d") applyStyle(settings.style);
+  if (s === "handsFree") handsFreeUpdate();
   if (s === "reports") Reports.render();
   if (s === "cameras" && !settings.cameras) clearCameras();
   if (s === "cameras" && settings.cameras) map.fire("moveend");
@@ -1866,6 +1884,15 @@ function openSettings() {
   const pl = LS.get("gm.places", {});
   openModal(`
     <h2>Impostazioni</h2>
+    <div class="set-tiles">
+      <button class="set-tile" data-open="stats"><span class="emo">📊</span>Statistiche di guida</button>
+      <button class="set-tile" data-open="board"><span class="emo">🏆</span>Punti e classifica</button>
+      <button class="set-tile" data-open="music"><span class="emo">🎵</span>Musica Spotify</button>
+      <button class="set-tile" data-open="sos"><span class="emo">🚨</span>SOS incidente</button>
+    </div>
+    <div class="section-t">Assistente vocale</div>
+    <label class="switch-row"><span>«Ehi Giro» a mani libere<small>Durante la guida ascolta finché l'app è aperta: di' «Ehi Giro» e poi la richiesta</small></span><span class="switch"><input type="checkbox" data-set="handsFree" ${settings.handsFree ? "checked" : ""}><i></i></span></label>
+    <label class="switch-row"><span>Edifici in 3D<small>In guida e quando inclini la mappa</small></span><span class="switch"><input type="checkbox" data-set="build3d" ${settings.build3d !== false ? "checked" : ""}><i></i></span></label>
     <div class="section-t">Traffico in tempo reale <span class="badge ${key ? "" : "off"}">${key ? "ATTIVO" : "SPENTO"}</span></div>
     <p>Per vedere le code sulla mappa e avere percorsi e orari che tengono conto del traffico, crea una chiave gratuita su <b>developer.tomtom.com</b> (2.500 richieste al giorno gratis) e incollala qui. Senza chiave il tempo di viaggio viene stimato in base all'orario.</p>
     <label class="field"><span>Chiave API TomTom</span><input type="password" id="ttKeyInput" value="${esc(settings.tomtomKey)}" placeholder="${window.GIRO_MAPPE && window.GIRO_MAPPE.tomtomKey ? "Impostata in config.js" : "Incolla la chiave"}" autocomplete="off" spellcheck="false"></label>
@@ -1940,6 +1967,7 @@ const CATS = [
   { id: "cibo", label: "Ristoranti", e: "🍝", set: "7315", q: "ristorante", words: /mangiar|ristorant|pizzer|trattori|pranzo|cena/ },
   { id: "spesa", label: "Supermercati", e: "🛒", set: "7332", q: "supermercato", words: /supermercat|spesa|alimentari/ },
   { id: "farmacia", label: "Farmacie", e: "💊", set: "7326", q: "farmacia", words: /farmaci/ },
+  { id: "sharing", label: "Monopattini e bici", e: "🛴", set: "", q: "", words: /monopattin|sharing|bici a noleggio|noleggio bici|scooter elettric/ },
 ];
 const ttPlace = (r, e) => {
   const p = r.poi || {}, a = r.address || {};
@@ -2012,10 +2040,12 @@ function drawListMarkers() {
     b.extend([p.lon, p.lat]);
   });
   if (L.kind !== "along") { if (state.me && L.kind === "near") b.extend([state.me.lon, state.me.lat]); if (L.kind === "park") b.extend([state.dest.lon, state.dest.lat]); }
+  map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 }); // il margine rimasto da altri movimenti si sommerebbe
   map.fitBounds(b, { padding: mapPadding(), maxZoom: 16, duration: 800 });
 }
 async function openCategory(cat, kind) {
   if (!cat) return;
+  if (cat.id === "sharing") return openSharing();
   const back = state.view === "list" ? state.list.back : state.view;
   const center = kind === "park" ? [state.dest.lon, state.dest.lat] : biasPoint();
   state.list = { kind, cat, back, loading: true, items: [],
@@ -2036,7 +2066,8 @@ async function openCategory(cat, kind) {
       L.sub = `Prezzi ${fr.name} self del Ministero${fr.date ? " · dati del " + fr.date.split("-").reverse().join("/") : ""}`;
       L.title = kind === "along" ? `${fr.name} lungo il percorso` : `${fr.name}: i più economici vicino a te`;
     } else if (kind === "along") { const r = state.routes[state.sel]; items = r ? await ttAlongRoute(cat, r.coords) : []; }
-    else items = await ttNearby(cat, center, kind === "park" ? 1000 : 4000);
+    else if (kind === "park") { items = await osmParking(center).catch(() => []); if (items.length < 3) items = items.concat(await ttNearby(cat, center, 1000)); else L.sub = `Vicino a ${state.dest.name} · tariffe e posti da OpenStreetMap`; }
+    else items = await ttNearby(cat, center, 4000);
     if (state.list !== L) return;
     L.items = items;
     if (items.length && items[0].price != null) L.cheapest = 0;
@@ -2094,7 +2125,7 @@ function openViaPicker() {
   if (!ttKey()) { toast("Serve la chiave TomTom (menu ☰)"); return; }
   if (!state.nav && !state.routes.length) { toast("Aspetta che il percorso sia pronto"); return; }
   openModal(`<h2>Aggiungi una tappa</h2><p>Cerco lungo il percorso e ti dico quanti minuti di deviazione costa.</p>
-    <div class="rep-grid">${CATS.filter((c) => c.id !== "parcheggio").map((c) => `<button class="rep-opt" data-via-cat="${c.id}"><span class="e" style="background:#e8f0fe">${c.e}</span>${c.label}</button>`).join("")}</div>
+    <div class="rep-grid">${CATS.filter((c) => c.id !== "parcheggio" && c.id !== "sharing").map((c) => `<button class="rep-opt" data-via-cat="${c.id}"><span class="e" style="background:#e8f0fe">${c.e}</span>${c.label}</button>`).join("")}</div>
     <button class="btn" style="width:100%" data-close>Annulla</button>`);
 }
 $("#modal").addEventListener("click", (e) => {
@@ -2223,6 +2254,7 @@ async function homeEtas() {
 /* ---------- dopo ogni aggiornamento del pannello ---------- */
 function afterRender(v) {
   if (v !== "list") clearListMarkers();
+  if (v === "nav") renderMusicBar();
   if (v === "home") homeEtas();
   if (v === "place" && state.place) fillWeather(state.place.lon, state.place.lat, new Date(), "Adesso");
   if (v === "route" && state.mode === "car") { ztlRouteCheck(); ensureFuelPrice(); }
@@ -2248,33 +2280,9 @@ async function shareEta() {
 /* ---------- comandi vocali ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const micBtn = $("#micBtn");
-if (SR && micBtn) {
-  micBtn.classList.remove("hidden");
-  let rec = null;
-  micBtn.onclick = () => {
-    if (rec) { rec.stop(); return; }
-    rec = new SR();
-    rec.lang = "it-IT"; rec.interimResults = true; rec.maxAlternatives = 1;
-    micBtn.classList.add("listening");
-    const prev = searchInput.placeholder;
-    searchInput.placeholder = "Ti ascolto… es. «portami a casa»";
-    let final = "";
-    rec.onresult = (e) => {
-      const t = Array.from(e.results).map((r) => r[0].transcript).join(" ");
-      searchInput.value = t;
-      if (e.results[e.results.length - 1].isFinal) final = t;
-    };
-    rec.onerror = (e) => { if (e.error === "not-allowed") toast("Consenti il microfono per usare i comandi vocali", 3500); };
-    rec.onend = () => {
-      micBtn.classList.remove("listening"); searchInput.placeholder = prev; rec = null;
-      const t = (final || searchInput.value).trim();
-      if (t) voiceCommand(t); else searchInput.value = "";
-    };
-    try { rec.start(); } catch { micBtn.classList.remove("listening"); rec = null; }
-  };
-}
 async function voiceCommand(raw) {
   const t = raw.toLowerCase().replace(/^(ehi|hey|ok)\s+giro[,\s]*/, "").trim();
+  if (await voiceQA(t)) { searchInput.value = ""; return; }
   const go = /^(portami|vai|andiamo|naviga|guidami|accompagnami|voglio andare|devo andare|fammi andare)\b/.test(t);
   const pl = LS.get("gm.places", {});
   // casa / lavoro
@@ -2470,9 +2478,12 @@ const eur = (x) => x.toLocaleString("it-IT", { style: "currency", currency: "EUR
 function fuelPrice() {
   return fuelNat && fuelNat.fuel === settings.fuel && Date.now() - fuelNat.t < 24 * 3600000 ? fuelNat.price : FUEL_DEFAULT[settings.fuel] || 1.8;
 }
+function tripCostValue(m) {
+  const km = m / 1000;
+  return settings.fuel === "e" ? km * (settings.kwh100 || 17) / 100 * fuelPrice() : km / (settings.kmpl || 15) * fuelPrice();
+}
 function tripCostHTML(r) {
-  const km = r.distance / 1000;
-  const cost = settings.fuel === "e" ? km * (settings.kwh100 || 17) / 100 * fuelPrice() : km / (settings.kmpl || 15) * fuelPrice();
+  const cost = tripCostValue(r.distance);
   // pedaggio stimato: tariffa media autostradale italiana per le auto (circa 7,8 centesimi al km)
   const toll = r.tollM ? r.tollM / 1000 * 0.078 : 0;
   return `<div class="route-meta cost">💶 ≈ ${eur(cost)} di ${FUEL_NAMES[settings.fuel].toLowerCase()}${toll >= 0.5 ? ` + ~${eur(toll)} di pedaggio` : ""}</div>`;
@@ -2691,6 +2702,7 @@ function carExtraHTML() {
   const why = { arrive: "Salvata quando sei arrivato", stop: "Salvata quando hai chiuso la guida", auto: "Riconosciuta da sola quando ti sei fermato", manual: "Salvata da te" }[car.why] || "Salvata";
   return `<div class="car-card">${carStickerSVG(settings.carColor)}
       <div><b>${d != null ? (d < 25 ? "Sei vicino all'auto" : `${fmtDist(d)} · circa ${fmtDur(d / 1.3)} a piedi`) : "Posizione salvata"}</b><small>${why} alle ${fmtClock(new Date(car.t))}</small></div></div>
+    ${parkTimerHTML(car)}
     <input class="car-note" id="carNote" placeholder="Nota: es. piano -2, posto 45" value="${esc(car.note || "")}" maxlength="80" autocomplete="off">
     <div class="car-colors"><span>Sticker</span>${CAR_COLORS.map((c) => `<button class="car-col ${settings.carColor === c ? "on" : ""}" data-act="car-color" data-c="${c}" style="background:${c}" aria-label="Colore ${c}"></button>`).join("")}</div>
     <div class="row" style="margin-bottom:10px"><button class="btn small" data-act="car-move">📍 L'auto è qui</button><button class="btn small" data-act="car-forget">Ho ripreso l'auto</button></div>`;
@@ -2708,6 +2720,7 @@ function parkHere(p, near, why, note) {
   const old = LS.get("gm.car", null);
   LS.set("gm.car", { lon: p.lon, lat: p.lat, t: Date.now(), near: near || "", note: note != null ? note : "", why });
   PARK.done = true;
+  tripEnd();
   drawCar();
   if (why === "auto" || why === "stop") toast("🅿️ Ho salvato dove hai lasciato l'auto", 3500);
   else if (why === "manual") toast(old ? "Posizione dell'auto aggiornata 🅿️" : "Parcheggio salvato 🅿️");
@@ -2746,6 +2759,681 @@ document.addEventListener("visibilitychange", () => {
   if (Date.now() - PARK.lastDrive < 180000 && Date.now() - PARK.driveSince > 90000 && stopped) parkHere(state.me, state.dest && state.dest.name, "auto");
 });
 drawCar();
+
+/* =========================================================
+ * Funzioni in più: 3D, mezzi pubblici, sharing, viaggio lungo, statistiche,
+ * parcheggi e sosta, SOS, assistente vocale, classifica, Spotify
+ * ======================================================= */
+const sayIt = (x) => { speak(x, true); toast(x, 4500); };
+const spokenDur = (s) => { const m = Math.max(1, Math.round(s / 60)); if (m < 60) return `${m} minut${m === 1 ? "o" : "i"}`; const h = Math.floor(m / 60), r = m % 60; return `${h} or${h === 1 ? "a" : "e"}${r ? ` e ${r} minuti` : ""}`; };
+async function overpassQuery(q) {
+  let last;
+  for (const host of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+    try { return await fetchJSON(host, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" }, timeout: 25000 }); }
+    catch (e) { last = e; }
+  }
+  throw last;
+}
+async function placeName(c) {
+  const key = ttKey();
+  if (!key) return "";
+  const j = await fetchJSON(`https://api.tomtom.com/search/2/reverseGeocode/${c[1].toFixed(5)},${c[0].toFixed(5)}.json?key=${encodeURIComponent(key)}&language=it-IT`, { timeout: 8000 });
+  const a = j.addresses && j.addresses[0] && j.addresses[0].address;
+  return a ? a.municipality || a.municipalitySubdivision || a.countrySecondarySubdivision || "" : "";
+}
+
+/* ---------- Edifici 3D e tratte dei mezzi sulla mappa ---------- */
+map.on("style.load", () => {
+  try {
+    const st = map.getStyle();
+    const ext = st.layers.filter((l) => l.type === "fill-extrusion");
+    const bl = st.layers.find((l) => l["source-layer"] === "building");
+    if (settings.build3d === false) ext.forEach((l) => map.setLayoutProperty(l.id, "visibility", "none"));
+    else if (!ext.length && bl) {
+      const dark = styleNow === "scuro";
+      map.addLayer({ id: "giro-3d", type: "fill-extrusion", source: bl.source, "source-layer": "building", minzoom: 14.5,
+        paint: { "fill-extrusion-color": dark ? "#2b3441" : "#ddd7cd",
+          "fill-extrusion-height": ["interpolate", ["linear"], ["zoom"], 14.5, 0, 15.5, ["coalesce", ["get", "render_height"], ["get", "height"], 8]],
+          "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0], "fill-extrusion-opacity": 0.82 } },
+        map.getLayer("ztl-fill") ? "ztl-fill" : map.getLayer("route-alt-case") ? "route-alt-case" : undefined);
+    }
+  } catch (e) { console.warn("3D", e); }
+  map.addSource("transit-legs", { type: "geojson", data: EMPTY_FC });
+  map.addLayer({ id: "transit-ride-case", type: "line", source: "transit-legs", filter: ["!=", ["get", "walk"], true], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#fff", "line-width": 10 } });
+  map.addLayer({ id: "transit-ride", type: "line", source: "transit-legs", filter: ["!=", ["get", "walk"], true], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": ["get", "color"], "line-width": 6.5 } });
+  map.addLayer({ id: "transit-walk", type: "line", source: "transit-legs", filter: ["==", ["get", "walk"], true], layout: { "line-cap": "round" }, paint: { "line-color": "#5f6368", "line-width": 4.5, "line-dasharray": [0.1, 1.8] } });
+  drawTransitLegs();
+});
+
+/* ---------- Mezzi pubblici (Transitous) ---------- */
+const TRANSIT_ICON = { BUS: "🚌", COACH: "🚌", TRAM: "🚋", SUBWAY: "🚇", METRO: "🚇", RAIL: "🚆", REGIONAL_RAIL: "🚆", REGIONAL_FAST_RAIL: "🚆", HIGHSPEED_RAIL: "🚄", LONG_DISTANCE: "🚄", NIGHT_RAIL: "🚆", SUBURBAN: "🚈", FERRY: "⛴️", FUNICULAR: "🚞", AERIAL_LIFT: "🚡", AREAL_LIFT: "🚡", CABLE_CAR: "🚡", AIRPLANE: "✈️", WALK: "🚶", BIKE: "🚲", RENTAL: "🛴", CAR: "🚗", OTHER: "🚐" };
+const MODE_COLOR = { BUS: "#1a73e8", COACH: "#1a73e8", TRAM: "#e37400", SUBWAY: "#d93025", METRO: "#d93025", SUBURBAN: "#188038", FERRY: "#007b83", RENTAL: "#9334e6" };
+const lineColor = (l) => { const c = l.routeColor; return c ? (c[0] === "#" ? c : "#" + c) : MODE_COLOR[l.mode] || "#188038"; };
+const lineText = (l) => { const c = l.routeTextColor; return c ? (c[0] === "#" ? c : "#" + c) : "#fff"; };
+function decodePoly(str, prec) {
+  const f = Math.pow(10, prec || 6), out = [];
+  let i = 0, lat = 0, lon = 0;
+  const next = () => { let r = 0, sh = 1, b; do { b = str.charCodeAt(i++) - 63; r += (b & 31) * sh; sh *= 32; } while (b >= 32 && i <= str.length); return r % 2 ? -(r + 1) / 2 : r / 2; };
+  while (i < str.length) { lat += next(); lon += next(); out.push([lon / f, lat / f]); }
+  return out;
+}
+async function transitRoutes(a, b) {
+  if (!apiBase()) throw new Error("Mezzi pubblici non disponibili su questo sito");
+  let j;
+  try { j = await fetchJSON(`${apiBase()}/api/mezzi?from=${a[1].toFixed(5)},${a[0].toFixed(5)}&to=${b[1].toFixed(5)},${b[0].toFixed(5)}`, { timeout: 30000 }); }
+  catch (e) { throw new Error("Il servizio dei mezzi pubblici non risponde. Riprova tra poco."); }
+  const its = (j.itineraries || []).filter((it) => it.legs && it.legs.some((l) => l.mode !== "WALK"));
+  if (!its.length) throw new Error("Nessun collegamento con i mezzi pubblici trovato adesso (o i dati di questa zona non sono disponibili).");
+  return its.slice(0, 5).map((it) => {
+    const legs = it.legs.map((l) => ({ ...l, coords: l.geo && l.geo.p ? decodePoly(l.geo.p, l.geo.n) : [[l.from.lon, l.from.lat], [l.to.lon, l.to.lat]] }));
+    const coords = legs.flatMap((l) => l.coords);
+    const cum = cumDist(coords);
+    return { coords, cum, distance: cum[cum.length - 1], duration: it.duration, baseDuration: it.duration, rawDuration: it.duration, factor: 1,
+      steps: [], traffic: [], live: false, source: "transit", transit: { ...it, legs }, via: "" };
+  });
+}
+function lineChip(l) {
+  if (l.mode === "WALK") return `<span class="tl walk">🚶 ${Math.max(1, Math.round(l.duration / 60))}′</span>`;
+  return `<span class="tl" style="background:${esc(lineColor(l))};color:${esc(lineText(l))}">${TRANSIT_ICON[l.mode] || "🚌"} ${esc(l.routeShortName || l.displayName || (l.rental && l.rental.systemName) || "")}</span>`;
+}
+function transitOptHTML(r, i) {
+  const it = r.transit, dep = new Date(it.startTime), arr = new Date(it.endTime);
+  const wait = Math.round((dep - Date.now()) / 60000);
+  const chips = it.legs.filter((l) => !(l.mode === "WALK" && l.duration < 90)).map(lineChip).join(`<span class="tl-sep">›</span>`);
+  return `<button class="route-opt ${i === state.sel ? "on" : ""}" data-act="sel-route" data-i="${i}">
+    <div style="min-width:0;flex:1">
+      <div class="route-time t-ok">${fmtDur(it.duration)}</div>
+      <div class="route-meta">${fmtClock(dep)} → ${fmtClock(arr)} · ${it.transfers ? `${it.transfers} camb${it.transfers > 1 ? "i" : "io"}` : "diretto"}${wait > 1 && wait < 180 ? ` · parti tra ${wait} min` : ""}</div>
+      <div class="tl-row">${chips}</div>
+    </div></button>`;
+}
+function transitDetailHTML(r) {
+  const it = r.transit;
+  const firstRide = it.legs.find((l) => l.mode !== "WALK");
+  return `<div class="tt-legs">${it.legs.map((l) => {
+    const dep = new Date(l.startTime), arr = new Date(l.endTime);
+    if (l.mode === "WALK") return `<div class="tt-leg walk"><span class="tt-ico">🚶</span><div>A piedi ${fmtDur(l.duration)}${l.distance ? " · " + fmtDist(l.distance) : ""}<small>fino a ${esc(l.to.name || "destinazione")}</small></div></div>`;
+    return `<div class="tt-leg"><span class="tt-badge" style="background:${esc(lineColor(l))};color:${esc(lineText(l))}">${TRANSIT_ICON[l.mode] || "🚌"} ${esc(l.routeShortName || l.displayName || "")}</span>
+      <div><b>${fmtClock(dep)} · ${esc(l.from.name || "")}</b>${l.from.track ? ` · binario ${esc(l.from.track)}` : ""}
+      <small>${l.headsign ? "direzione " + esc(l.headsign) + " · " : ""}${l.stops + 1} fermat${l.stops ? "e" : "a"} · ${fmtDur(l.duration)}${l.realTime ? ` · <span class="live">in tempo reale</span>` : ""}${l.agencyName ? " · " + esc(l.agencyName) : ""}</small>
+      <b>${fmtClock(arr)} · ${esc(l.to.name || "")}</b></div></div>`;
+  }).join("")}</div>
+  ${firstRide && it.legs[0].mode === "WALK" ? `<div class="row"><button class="btn go" data-act="transit-walk">🚶 Portami alla fermata</button></div>` : ""}
+  <div class="sh-sub" style="font-size:12px;margin:8px 0 0">Linee e orari: <a href="https://transitous.org/sources/" target="_blank" rel="noopener" style="color:var(--blue)">Transitous</a> e aziende di trasporto · © OpenStreetMap. Controlla sempre gli avvisi dell'azienda.</div>`;
+}
+function drawTransitLegs() {
+  const src = map.getSource && map.getSource("transit-legs");
+  if (!src) return;
+  const r = !state.nav && state.mode === "transit" && state.view === "route" && state.routes[state.sel];
+  if (!r || !r.transit) { src.setData(EMPTY_FC); return; }
+  src.setData({ type: "FeatureCollection", features: r.transit.legs.filter((l) => l.coords.length > 1).map((l) => ({ type: "Feature", properties: { walk: l.mode === "WALK", color: lineColor(l) }, geometry: { type: "LineString", coordinates: l.coords } })) });
+}
+
+/* ---------- Monopattini e bici in sharing ---------- */
+const FORM = { BICYCLE: ["🚲", "Bici"], CARGO_BICYCLE: ["🚲", "Bici cargo"], SCOOTER_STANDING: ["🛴", "Monopattino"], SCOOTER: ["🛴", "Monopattino"], SCOOTER_SEATED: ["🛵", "Scooter"], MOPED: ["🛵", "Scooter"], CAR: ["🚗", "Auto"], OTHER: ["🛺", "Mezzo"] };
+async function openSharing() {
+  const center = biasPoint();
+  const back = state.view === "list" && state.list ? state.list.back : state.view;
+  state.list = { kind: "near", cat: { id: "sharing" }, back, loading: true, items: [], title: "Monopattini e bici in sharing", sub: "Mezzi liberi vicino a te" };
+  state.view = "list"; renderSheet();
+  const L = state.list;
+  try {
+    if (!apiBase()) throw new Error("no api");
+    const j = await fetchJSON(`${apiBase()}/api/mezzi?rentals=1&lat=${center[1].toFixed(5)}&lon=${center[0].toFixed(5)}&r=700`, { timeout: 25000 });
+    const prov = Object.fromEntries((j.providers || []).map((p) => [p.id, p]));
+    const items = [];
+    for (const v of j.vehicles || []) {
+      const f = FORM[v.formFactor] || FORM.OTHER, p = prov[v.providerId] || {};
+      items.push({ e: f[0], name: `${f[1]}${p.name ? " " + p.name : ""}`, sub: /ELECTRIC/i.test(v.propulsionType || "") ? "Elettrico · libero adesso" : "Libero adesso",
+        lon: v.lon, lat: v.lat, link: v.rentalUriIOS || v.rentalUriWeb || p.url || "", linkName: p.name || "l'app", dist: haversine(center, [v.lon, v.lat]) });
+    }
+    for (const s of j.stations || []) {
+      const p = prov[s.providerId] || {};
+      const n = s.numVehiclesAvailable ?? s.vehiclesAvailable ?? s.numBikesAvailable ?? null;
+      if (n === 0) continue;
+      items.push({ e: "🚉", name: s.name ? `Stazione ${s.name}` : `Stazione ${p.name || ""}`, sub: `${p.name ? p.name + " · " : ""}${n != null ? n + " mezzi disponibili" : "stazione di noleggio"}`,
+        lon: s.lon, lat: s.lat, link: s.rentalUriIOS || s.rentalUriWeb || p.url || "", linkName: p.name || "l'app", dist: haversine(center, [s.lon, s.lat]) });
+    }
+    items.sort((a, b) => a.dist - b.dist);
+    if (state.list !== L) return;
+    L.items = items.slice(0, 40);
+    const provs = [...new Set(items.map((i) => i.linkName).filter((x) => x && x !== "l'app"))];
+    L.sub = items.length ? `${items.length} mezzi entro 700 m${provs.length ? " · " + provs.slice(0, 4).join(", ") : ""} · dati Transitous/operatori` : "Nessun mezzo libero qui vicino, oppure gli operatori di questa città non pubblicano i dati.";
+  } catch (e) { if (state.list !== L) return; L.error = "Sharing non disponibile ora."; }
+  L.loading = false; renderSheet(); drawListMarkers();
+}
+
+/* ---------- Viaggio lungo: soste ogni 2 ore e meteo lungo la strada ---------- */
+let tripPlan = null;
+function longTripHTML(r) {
+  const n = Math.floor(r.duration / 7200);
+  return `<div class="trip-card"><span class="emo">🛣️</span><div><b>Viaggio lungo · ${fmtDur(r.duration)}</b>
+    <small>${n ? `Ti consiglio ${n === 1 ? "una sosta" : n + " soste"} (una ogni 2 ore). ` : ""}Aree di servizio e meteo lungo la strada.</small>
+    <button class="btn small" data-act="trip-plan">Pianifica il viaggio</button></div></div>`;
+}
+async function planTrip() {
+  const r = state.routes[state.sel];
+  if (!r) return;
+  openModal(`<h2>Il tuo viaggio</h2><p>Cerco aree di servizio e meteo lungo la strada…</p><div class="when-skel"></div>`);
+  const start = Date.now(), dur = r.duration, total = r.distance;
+  const at = (frac) => { const target = frac * total; let i = r.cum.findIndex((c) => c >= target); if (i < 0) i = r.coords.length - 1; return i; };
+  const jobs = [];
+  const n = Math.min(4, Math.floor(dur / 7200));
+  for (let k = 1; k <= n; k++) {
+    const frac = (k * 7200 - 600) / dur;
+    if (frac >= 0.93) break;
+    const i = at(frac);
+    const seg = r.coords.filter((_, j) => r.cum[j] >= r.cum[i] - 25000 && r.cum[j] <= r.cum[i] + 10000);
+    const t = new Date(start + frac * dur * 1000);
+    jobs.push((ttKey() ? ttAlongRoute({ q: "area di servizio", set: "7395", e: "☕" }, seg) : Promise.resolve([])).then((list) => ({ k, t, list })).catch(() => ({ k, t, list: [] })));
+  }
+  const wxJobs = [0.25, 0.5, 0.75, 1].map(async (f) => {
+    const c = r.coords[at(f)], when = new Date(start + f * dur * 1000);
+    const [w, name] = await Promise.all([weatherAt(c[0], c[1], when).catch(() => null), placeName(c).catch(() => "")]);
+    return { f, when, w, name };
+  });
+  const [stops, wx] = await Promise.all([Promise.all(jobs), Promise.all(wxJobs)]);
+  tripPlan = stops;
+  const stopsHTML = stops.length ? stops.map((s) => {
+    const best = s.list[0];
+    return `<div class="tp-row"><span class="tp-t">${fmtClock(s.t)}</span><div><b>Sosta ${s.k}</b><small>${best ? esc(best.name) + (best.detour != null && best.detour > 60 ? ` · +${fmtDur(best.detour)}` : "") : "Nessuna area di servizio trovata in quel tratto"}</small></div>${best ? `<button class="btn small" data-trip-stop="${s.k}">Aggiungi</button>` : ""}</div>`;
+  }).join("") : `<p>Viaggio sotto le 2 ore e mezza: nessuna sosta necessaria.</p>`;
+  const wxHTML = wx.map((x) => {
+    if (!x.w) return "";
+    const [ico, txt] = WMO(x.w.code), tip = wxAdvice(x.w);
+    return `<div class="tp-row"><span class="tp-t">${fmtClock(x.when)}</span><div><b>${esc(x.name || (x.f === 1 ? state.dest.name : "Lungo la strada"))}</b><small>${ico} ${x.w.temp}°${txt ? " · " + txt : ""}${x.w.pop != null && x.w.pop >= 30 ? ` · pioggia ${x.w.pop}%` : ""}${tip ? `<br><span style="color:#b06000">${esc(tip.replace(/ all'arrivo/g, ""))}</span>` : ""}</small></div></div>`;
+  }).join("");
+  openModal(`<h2>Il tuo viaggio · ${fmtDur(dur)}</h2>
+    <p>${fmtDist(total)} · arrivo verso le ${fmtClock(new Date(start + dur * 1000))}${r.tollM > 1000 ? ` · pedaggio stimato ~${eur(r.tollM / 1000 * 0.078)}` : ""}</p>
+    <div class="section-t">Soste consigliate</div>${stopsHTML}
+    <div class="section-t">Meteo lungo la strada</div>${wxHTML || "<p>Meteo non disponibile ora.</p>"}
+    <button class="btn" style="width:100%;margin-top:10px" data-close>Chiudi</button>`);
+}
+
+/* ---------- Statistiche e punteggio di guida ---------- */
+const TRIP = { cur: null, last: null };
+function tripRecord(me) {
+  if (!me || (state.nav && state.nav.sim)) return;
+  const v = me.speed, t = me.t || Date.now();
+  let c = TRIP.cur;
+  if (!c) {
+    if (v != null && v > 7 && (!state.nav || state.mode === "car")) TRIP.cur = { start: t, last: { lon: me.lon, lat: me.lat, t, v }, km: 0, moving: 0, slow: 0, brakes: 0, fast: 0, max: 0, still: 0 };
+    return;
+  }
+  const p = c.last, dt = (t - p.t) / 1000;
+  if (dt <= 0) return;
+  if (me.acc < 40) { const d = haversine([p.lon, p.lat], [me.lon, me.lat]); if (d < 70 * dt) c.km += d / 1000; }
+  const vv = v != null ? v : 0;
+  if (vv > 1.5) { c.moving += dt; c.still = 0; } else if (!c.still) c.still = t;
+  if (vv > 0.5 && vv < 4) c.slow += dt; // a passo d'uomo: coda
+  if (p.v != null && v != null && dt >= 0.8 && dt < 4 && p.v > 8 && (p.v - v) / dt > 3.5) c.brakes++; // frenata brusca
+  const lim = SL.cur && SL.cur.max;
+  if (lim && vv * 3.6 > lim + 5) c.fast += dt;
+  c.max = Math.max(c.max, vv * 3.6);
+  c.last = { lon: me.lon, lat: me.lat, t, v };
+  if (c.still && t - c.still > 10 * 60000) tripEnd();
+}
+function tripScore(t) {
+  const brakes100 = t.brakes / Math.max(t.km, 10) * 100;
+  const fastPct = t.fast / Math.max(t.min * 60, 60) * 100;
+  return Math.round(clamp(100 - Math.min(45, brakes100 * 1.5) - Math.min(45, fastPct * 1.2), 0, 100));
+}
+function tripEnd() {
+  const c = TRIP.cur;
+  TRIP.cur = null;
+  if (!c || c.km < 0.5) return;
+  const trip = { start: c.start, end: c.last.t, km: +c.km.toFixed(2), min: Math.max(1, Math.round((c.last.t - c.start) / 60000)), slow: Math.round(c.slow / 60), brakes: c.brakes, fast: Math.round(c.fast), max: Math.round(c.max), cost: +tripCostValue(c.km * 1000).toFixed(2) };
+  trip.score = tripScore(trip);
+  const all = LS.get("gm.trips", []);
+  all.push(trip);
+  LS.set("gm.trips", all.slice(-300));
+  TRIP.last = trip;
+}
+const scoreCls = (s) => (s >= 85 ? "good" : s >= 65 ? "mid" : "bad");
+function tripSummaryHTML() {
+  const t = TRIP.last;
+  if (!t || Date.now() - t.end > 5 * 60000) return "";
+  return `<div class="trip-sum"><span class="score ${scoreCls(t.score)}">${t.score}</span><div><b>Viaggio: ${t.km.toLocaleString("it-IT", { maximumFractionDigits: 1 })} km · ${fmtDur(t.min * 60)}</b>
+    <small>${t.slow ? `${t.slow} min in coda · ` : ""}${t.brakes ? `${t.brakes} frenat${t.brakes > 1 ? "e" : "a"} brusc${t.brakes > 1 ? "he" : "a"} · ` : ""}≈ ${eur(t.cost)}</small></div></div>`;
+}
+function openStats() {
+  const all = LS.get("gm.trips", []);
+  const now = new Date(), m0 = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const month = all.filter((t) => t.start >= m0);
+  const sum = (a, k) => a.reduce((s, t) => s + (t[k] || 0), 0);
+  const km = sum(month, "km"), min = sum(month, "min");
+  const score = month.length ? Math.round(month.reduce((s, t) => s + t.score * t.km, 0) / Math.max(km, 0.1)) : null;
+  const brakes = sum(month, "brakes"), fastMin = Math.round(sum(month, "fast") / 60);
+  const tips = [];
+  if (month.length && brakes / Math.max(km, 10) * 100 > 5) tips.push("Molte frenate brusche: tieni più distanza da chi ti precede e anticipa i semafori.");
+  if (fastMin > 5) tips.push(`Sei stato sopra il limite per ${fastMin} minuti questo mese: attenzione agli autovelox.`);
+  if (sum(month, "slow") > 60) tips.push(`Hai passato ${Math.round(sum(month, "slow") / 60)} ore in coda: prova «Quando partire» prima dei viaggi abituali.`);
+  const last = all.slice(-10);
+  openModal(`<h2>📊 Le tue statistiche</h2>
+    ${month.length ? `<div class="st-hero"><span class="score big ${scoreCls(score)}">${score}</span><div><b>Punteggio di guida del mese</b><small>${score >= 85 ? "Guida molto fluida e sicura 👏" : score >= 65 ? "Buona guida, si può migliorare" : "Guida un po' nervosa: occhio a frenate e velocità"}</small></div></div>
+    <div class="stats"><div><small>Km</small><b>${km.toLocaleString("it-IT", { maximumFractionDigits: 0 })}</b></div><div><small>Alla guida</small><b>${fmtDur(min * 60)}</b></div><div><small>In coda</small><b>${fmtDur(sum(month, "slow") * 60)}</b></div><div><small>Viaggi</small><b>${month.length}</b></div><div><small>Spesa stimata</small><b>${eur(sum(month, "cost"))}</b></div><div><small>Frenate brusche</small><b>${brakes}</b></div></div>
+    ${tips.length ? `<div class="section-t">Consigli</div>${tips.map((t) => `<p style="margin:4px 0">• ${esc(t)}</p>`).join("")}` : ""}
+    <div class="section-t">Ultimi viaggi</div>
+    ${last.slice().reverse().map((t) => `<div class="tp-row"><span class="score ${scoreCls(t.score)}">${t.score}</span><div><b>${new Date(t.start).toLocaleDateString("it-IT", { day: "numeric", month: "short" })} · ${fmtClock(new Date(t.start))}</b><small>${t.km.toLocaleString("it-IT", { maximumFractionDigits: 1 })} km · ${fmtDur(t.min * 60)} · max ${t.max} km/h${t.slow ? ` · ${t.slow} min in coda` : ""}</small></div></div>`).join("")}`
+    : `<p>Ancora nessun viaggio registrato questo mese. Le statistiche si raccolgono da sole quando guidi con l'app aperta (anche senza navigatore).</p>`}
+    <p style="font-size:12px">Calcolate dal GPS del telefono, restano solo su questo telefono. La spesa usa il consumo impostato in «La tua auto».</p>
+    <button class="btn" style="width:100%" data-close>Chiudi</button>`);
+}
+
+/* ---------- Parcheggi con tariffe (OpenStreetMap) e promemoria della sosta ---------- */
+async function osmParking(center) {
+  const q = `[out:json][timeout:20];nwr["amenity"="parking"]["access"!~"^(private|customers|no|permit)$"](around:800,${center[1].toFixed(5)},${center[0].toFixed(5)});out center tags 80;`;
+  const j = await overpassQuery(q);
+  const KIND = { underground: "Sotterraneo", "multi-storey": "Multipiano", surface: "All'aperto", street_side: "Su strada", lane: "Su strada", rooftop: "Sul tetto" };
+  return (j.elements || []).map((e) => {
+    const t = e.tags || {}, lat = e.lat ?? (e.center && e.center.lat), lon = e.lon ?? (e.center && e.center.lon);
+    if (lat == null) return null;
+    const fee = t.fee === "yes" ? (t.charge ? `A pagamento · ${t.charge}` : "A pagamento") : t.fee === "no" ? "Gratis" : "";
+    const kind = KIND[t.parking] || "";
+    return { e: t.fee === "no" ? "🆓" : "🅿️", name: t.name || kind || "Parcheggio", sub: [fee, t.capacity ? `${t.capacity} posti` : "", t.name && kind ? kind : "", t.opening_hours ? "orari " + t.opening_hours : ""].filter(Boolean).join(" · ") || "Parcheggio", lon, lat, cap: +t.capacity || 0 };
+  }).filter(Boolean)
+    .filter((p) => p.cap === 0 || p.cap >= 5)
+    .sort((a, b) => haversine(center, [a.lon, a.lat]) - haversine(center, [b.lon, b.lat])).slice(0, 25);
+}
+function parkTimerHTML(car) {
+  const left = car.until ? car.until - Date.now() : 0;
+  return `<div class="park-timer">
+    <div>${car.until ? (left > 0 ? `⏱️ Sosta pagata fino alle <b>${fmtClock(new Date(car.until))}</b> · mancano ${fmtDur(left / 1000)}` : `⏰ <b style="color:var(--red)">Sosta scaduta alle ${fmtClock(new Date(car.until))}</b>`) : "⏱️ Hai pagato la sosta? Ti avviso 10 minuti prima della scadenza."}</div>
+    <div class="chips" style="margin-top:8px">
+      <button class="chip" data-act="park-add" data-m="30">+30 min</button><button class="chip" data-act="park-add" data-m="60">+1 ora</button><button class="chip" data-act="park-add" data-m="120">+2 ore</button>
+      <label class="chip" style="gap:6px">alle <input type="time" id="parkUntil" class="park-time" value="${car.until ? new Date(car.until).toTimeString().slice(0, 5) : ""}"></label>
+      ${car.until ? `<button class="chip" data-act="park-ics">📅 Calendario</button><button class="chip" data-act="park-clear">Togli</button>` : ""}
+    </div></div>`;
+}
+function setParkUntil(ts) {
+  const c = LS.get("gm.car", null);
+  if (!c) return;
+  c.until = ts; c.w10 = false; c.wEnd = false;
+  LS.set("gm.car", c);
+  try { if ("Notification" in window && Notification.permission === "default") Notification.requestPermission(); } catch {}
+  toast(`Ti avviso alle ${fmtClock(new Date(ts - 600000))}, 10 minuti prima`);
+  showCarPlace();
+}
+function notifyLocal(title, body) {
+  try {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    if (navigator.serviceWorker && navigator.serviceWorker.ready) navigator.serviceWorker.ready.then((r) => r.showNotification(title, { body, icon: "icons/icon-192.png", tag: "giro-sosta" })).catch(() => new Notification(title, { body }));
+    else new Notification(title, { body });
+  } catch {}
+}
+setInterval(() => {
+  const c = LS.get("gm.car", null);
+  if (!c || !c.until) return;
+  const left = c.until - Date.now();
+  if (left <= 600000 && left > 0 && !c.w10) { c.w10 = true; LS.set("gm.car", c); sayIt("La sosta scade tra 10 minuti"); notifyLocal("🅿️ La sosta scade tra 10 minuti", `Alle ${fmtClock(new Date(c.until))}${c.note ? " · " + c.note : ""}`); }
+  if (left <= 0 && !c.wEnd) { c.wEnd = true; LS.set("gm.car", c); sayIt("La sosta è scaduta"); notifyLocal("⏰ Sosta scaduta", "Rinnova la sosta o sposta l'auto"); }
+}, 20000);
+function parkICS() {
+  const c = LS.get("gm.car", null);
+  if (!c || !c.until) return;
+  const z = (d) => new Date(d).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Giro Mappe//IT", "BEGIN:VEVENT", `UID:sosta-${c.t}@giro-mappe`, `DTSTAMP:${z(Date.now())}`, `DTSTART:${z(c.until)}`, `DTEND:${z(c.until + 300000)}`,
+    "SUMMARY:🅿️ Scade la sosta", `DESCRIPTION:Auto parcheggiata${c.note ? " - " + c.note.replace(/[\r\n,;]/g, " ") : ""}. https://maps.apple.com/?ll=${c.lat},${c.lon}`,
+    "BEGIN:VALARM", "TRIGGER:-PT10M", "ACTION:DISPLAY", "DESCRIPTION:La sosta scade tra 10 minuti", "END:VALARM", "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
+  a.download = "sosta.ics";
+  document.body.appendChild(a); a.click(); a.remove();
+}
+body.addEventListener("change", (e) => {
+  if (e.target.id !== "parkUntil" || !e.target.value) return;
+  const [h, m] = e.target.value.split(":").map(Number);
+  const d = new Date(); d.setHours(h, m, 0, 0);
+  if (d < Date.now() - 60000) d.setDate(d.getDate() + 1);
+  setParkUntil(d.getTime());
+});
+
+/* ---------- SOS incidente ---------- */
+let sosHit = 0, sosOn = false, sosTimer = null;
+function sosStart() {
+  if (sosOn || !settings.sosOn) return;
+  sosOn = true;
+  window.addEventListener("devicemotion", onMotion);
+}
+function onMotion(e) {
+  const a = e.acceleration && e.acceleration.x != null ? e.acceleration : null;
+  const g = a ? Math.hypot(a.x || 0, a.y || 0, a.z || 0) : e.accelerationIncludingGravity ? Math.abs(Math.hypot(e.accelerationIncludingGravity.x || 0, e.accelerationIncludingGravity.y || 0, e.accelerationIncludingGravity.z || 0) - 9.81) : 0;
+  if (g < 30) return; // circa 3 g: un urto forte, non una buca
+  const v = state.me && state.me.speed;
+  const driving = (v != null && v > 7) || Date.now() - PARK.lastDrive < 6000;
+  if (!driving || Date.now() - sosHit < 90000) return;
+  sosHit = Date.now();
+  // se dopo l'urto l'auto è ferma, chiedo se va tutto bene
+  setTimeout(() => { const v2 = state.me && state.me.speed; if (v2 == null || v2 < 3) sosAlert(false); }, 4000);
+}
+function sosAlert(test) {
+  const el = ensureEl("sosScreen", "div", "sos-screen hidden");
+  const p = state.me;
+  const link = p ? `https://maps.apple.com/?ll=${p.lat.toFixed(6)},${p.lon.toFixed(6)}` : "";
+  const msg = `Ho avuto un possibile incidente stradale.${p ? " Sono qui: " + link : ""} (messaggio da Giro Mappe)`;
+  const phone = (settings.sosPhone || "").replace(/[^\d+]/g, "");
+  let left = 30;
+  const draw = () => {
+    el.innerHTML = `<div class="sos-box">
+      <div class="sos-ico">🚨</div>
+      <h2>${test ? "Prova SOS" : "Hai avuto un incidente?"}</h2>
+      <p>${left > 0 ? `Se non rispondi, tra <b>${left}</b> secondi ti preparo le chiamate di emergenza.` : "Tocca un pulsante: il telefono non può chiamare o scrivere da solo, serve il tuo tocco."}</p>
+      <button class="btn sos-ok" data-sos="ok">Sto bene</button>
+      <a class="btn sos-call" href="tel:112">📞 Chiama il 112</a>
+      ${phone ? `<a class="btn sos-msg" href="sms:${esc(phone)}&body=${encodeURIComponent(msg)}">💬 Avvisa ${esc(settings.sosName || "il contatto")}</a>` : `<p style="font-size:13px">Aggiungi un contatto di emergenza in ☰ → SOS incidente.</p>`}
+      ${p ? `<p style="font-size:13px">La tua posizione: ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}</p>` : ""}</div>`;
+  };
+  draw();
+  el.classList.remove("hidden");
+  sayIt(test ? "Prova SOS. Tocca Sto bene per chiudere." : "Ho rilevato un urto forte. Stai bene? Tocca Sto bene, oppure chiama il 112.");
+  clearInterval(sosTimer);
+  sosTimer = setInterval(() => {
+    left--;
+    if (left <= 0) { clearInterval(sosTimer); left = 0; speak("Possibile incidente. Tocca Chiama il 112 se hai bisogno di aiuto.", true); }
+    draw();
+  }, 1000);
+  el.onclick = (e) => { if (e.target.closest("[data-sos=ok]")) { clearInterval(sosTimer); el.classList.add("hidden"); toast("Ok, meno male 🙂"); } };
+}
+function openSosSettings() {
+  openModal(`<h2>🚨 SOS incidente</h2>
+    <p>Mentre guidi, se il telefono sente un urto forte e l'auto si ferma, Giro ti chiede se stai bene. Se non rispondi ti mette davanti i pulsanti per chiamare il <b>112</b> e per mandare la tua posizione al tuo contatto.</p>
+    <p style="font-size:13px">Funziona con l'app aperta. Il telefono non può chiamare o inviare messaggi da solo: serve sempre il tuo tocco. Non sostituisce l'eCall dell'auto.</p>
+    <label class="switch-row"><span>Rileva incidenti<small>${settings.sosOn ? "Attivo" : "Su iPhone serve il permesso «Movimento e orientamento»"}</small></span><span class="switch"><input type="checkbox" id="sosToggle" ${settings.sosOn ? "checked" : ""}><i></i></span></label>
+    <label class="field"><span>Contatto di emergenza (nome)</span><input id="sosName" value="${esc(settings.sosName || "")}" placeholder="es. Mamma"></label>
+    <label class="field"><span>Numero di telefono</span><input id="sosPhone" type="tel" inputmode="tel" value="${esc(settings.sosPhone || "")}" placeholder="+39 …"></label>
+    <div class="row"><button class="btn" style="flex:1" id="sosTest">Prova</button><button class="btn primary" style="flex:1" data-close>Fatto</button></div>`);
+  $("#sosName").onchange = (e) => { settings.sosName = e.target.value.trim().slice(0, 30); saveSettings(); };
+  $("#sosPhone").onchange = (e) => { settings.sosPhone = e.target.value.trim().slice(0, 20); saveSettings(); };
+  $("#sosTest").onclick = () => { closeModal(); sosAlert(true); };
+  $("#sosToggle").onchange = async (e) => {
+    if (e.target.checked) {
+      try {
+        if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+          const r = await DeviceMotionEvent.requestPermission();
+          if (r !== "granted") { e.target.checked = false; toast("Permesso movimento negato"); return; }
+        }
+      } catch { e.target.checked = false; toast("Il permesso va chiesto da un tocco: riprova"); return; }
+      settings.sosOn = true; saveSettings(); sosStart(); toast("SOS attivo 🚨");
+    } else { settings.sosOn = false; saveSettings(); window.removeEventListener("devicemotion", onMotion); sosOn = false; }
+  };
+}
+
+/* ---------- Punti e classifica ---------- */
+async function openBoard() {
+  if (!apiBase()) { openModal(`<h2>🏆 Classifica</h2><p>Non disponibile su questo sito.</p><button class="btn" style="width:100%" data-close>Chiudi</button>`); return; }
+  openModal(`<h2>🏆 Punti e classifica</h2><p>Carico la classifica…</p>`);
+  let j;
+  try { j = await fetchJSON(`${apiBase()}/api/segnalazioni?classifica=1&by=${devId}`, { timeout: 12000 }); }
+  catch { openModal(`<h2>🏆 Punti e classifica</h2><p>Classifica non disponibile ora.</p><button class="btn" style="width:100%" data-close>Chiudi</button>`); return; }
+  const me = j.me;
+  openModal(`<h2>🏆 Punti e classifica</h2>
+    <div class="st-hero"><span class="score big good">${me ? me.p : 0}</span><div><b>${me ? `Sei ${me.rank}° su ${j.total || 1}` : "Non hai ancora punti"}</b><small>Segnalazione nuova +10 · conferma +3 · voto +2 · quando altri confermano la tua +5</small></div></div>
+    <label class="field"><span>Il tuo nome in classifica</span><input id="boardName" maxlength="20" value="${esc(me ? me.name : "")}" placeholder="es. Cristian"></label>
+    <button class="btn primary" id="boardSave" style="width:100%">Salva nome</button>
+    <div class="section-t">I migliori</div>
+    ${(j.top || []).length ? j.top.map((u) => `<div class="tp-row ${u.me ? "me" : ""}"><span class="tp-t">${u.rank <= 3 ? ["🥇", "🥈", "🥉"][u.rank - 1] : u.rank + "°"}</span><div><b>${esc(u.name)}${u.me ? " (tu)" : ""}</b><small>${u.n} segnalazioni e voti</small></div><b>${u.p}</b></div>`).join("") : "<p>Ancora nessuno: fai la prima segnalazione!</p>"}
+    <button class="btn" style="width:100%;margin-top:10px" data-close>Chiudi</button>`);
+  $("#boardSave").onclick = async () => {
+    const name = $("#boardName").value.trim();
+    try { await Reports.post({ action: "name", name }); toast("Nome salvato"); openBoard(); } catch { toast("Non riesco a salvare il nome"); }
+  };
+}
+
+/* ---------- Musica: Spotify ---------- */
+const SPOT = { tok: LS.get("gm.spot", null), now: null, timer: null };
+const spRedirect = () => location.origin + location.pathname;
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+async function spLogin() {
+  const id = (settings.spotifyId || "").trim();
+  if (!id) { toast("Inserisci prima il Client ID"); return; }
+  const ver = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const chal = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ver)));
+  LS.set("gm.spotV", ver);
+  location.href = `https://accounts.spotify.com/authorize?response_type=code&client_id=${encodeURIComponent(id)}&scope=${encodeURIComponent("user-read-playback-state user-modify-playback-state user-read-currently-playing")}&code_challenge_method=S256&code_challenge=${chal}&redirect_uri=${encodeURIComponent(spRedirect())}&state=giro`;
+}
+function spSave(j) { SPOT.tok = { at: j.access_token, rt: j.refresh_token || (SPOT.tok && SPOT.tok.rt), exp: Date.now() + ((j.expires_in || 3600) - 60) * 1000 }; LS.set("gm.spot", SPOT.tok); }
+async function spHandleRedirect() {
+  const u = new URL(location.href);
+  const code = u.searchParams.get("code");
+  if (!code || u.searchParams.get("state") !== "giro") return;
+  history.replaceState(null, "", spRedirect() + location.hash);
+  try {
+    const r = await fetch("https://accounts.spotify.com/api/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: spRedirect(), client_id: settings.spotifyId || "", code_verifier: LS.get("gm.spotV", "") }) });
+    if (!r.ok) throw new Error(r.status);
+    spSave(await r.json());
+    toast("Spotify collegato 🎵");
+  } catch { toast("Collegamento a Spotify non riuscito"); }
+}
+async function spToken() {
+  if (!SPOT.tok) return null;
+  if (Date.now() < SPOT.tok.exp) return SPOT.tok.at;
+  const r = await fetch("https://accounts.spotify.com/api/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: SPOT.tok.rt || "", client_id: settings.spotifyId || "" }) });
+  if (!r.ok) { SPOT.tok = null; LS.set("gm.spot", null); return null; }
+  spSave(await r.json());
+  return SPOT.tok.at;
+}
+async function sp(method, path) {
+  const t = await spToken();
+  if (!t) throw new Error("login");
+  const r = await fetch("https://api.spotify.com/v1" + path, { method, headers: { Authorization: "Bearer " + t } });
+  if (r.status === 204 || r.status === 202) return null;
+  if (r.status === 404) throw new Error("device");
+  if (!r.ok) throw new Error("sp " + r.status);
+  return r.json().catch(() => null);
+}
+async function spNow() {
+  if (!SPOT.tok) return;
+  try {
+    const j = await sp("GET", "/me/player/currently-playing");
+    SPOT.now = j && j.item ? { title: j.item.name, artist: (j.item.artists || []).map((a) => a.name).join(", "), playing: !!j.is_playing } : null;
+  } catch { SPOT.now = null; }
+  renderMusicBar();
+}
+async function spCmd(c) {
+  try {
+    if (c === "next") await sp("POST", "/me/player/next");
+    else if (c === "prev") await sp("POST", "/me/player/previous");
+    else if (c === "toggle") await sp("PUT", SPOT.now && SPOT.now.playing ? "/me/player/pause" : "/me/player/play");
+    setTimeout(spNow, 600);
+  } catch (e) {
+    toast(String(e.message) === "device" ? "Apri Spotify sul telefono e fai partire un brano" : String(e.message) === "sp 403" ? "I comandi di Spotify richiedono Spotify Premium" : "Spotify non risponde");
+  }
+}
+function musicSlotHTML() { return `<div id="musicBar" class="music-bar"></div>`; }
+function renderMusicBar() {
+  const el = $("#musicBar");
+  if (!el) return;
+  if (!SPOT.tok) { el.innerHTML = `<a class="mb-open" href="spotify:" rel="noopener">🎵 Apri Spotify</a><button class="mb-btn" data-music="setup" aria-label="Collega Spotify">⚙️</button>`; return; }
+  const n = SPOT.now;
+  el.innerHTML = `<span class="mb-ico">🎵</span><div class="mb-txt">${n ? `<b>${esc(n.title)}</b><small>${esc(n.artist)}</small>` : `<b>Spotify</b><small>Niente in riproduzione</small>`}</div>
+    <button class="mb-btn" data-music="prev" aria-label="Brano precedente">⏮</button><button class="mb-btn" data-music="toggle" aria-label="Play o pausa">${n && n.playing ? "⏸" : "▶️"}</button><button class="mb-btn" data-music="next" aria-label="Brano successivo">⏭</button>`;
+}
+body.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-music]");
+  if (!b) return;
+  if (b.dataset.music === "setup") openMusic(); else spCmd(b.dataset.music);
+});
+function openMusic() {
+  const red = spRedirect();
+  openModal(`<h2>🎵 Musica Spotify</h2>
+    ${SPOT.tok ? `<p>✅ Spotify collegato. In guida vedi il brano e i comandi ⏮ ⏯ ⏭; puoi anche dire «Ehi Giro, prossima canzone».</p><p style="font-size:13px">I comandi richiedono Spotify Premium e Spotify aperto sul telefono.</p>
+      <button class="btn" id="spOff" style="width:100%">Scollega Spotify</button>`
+    : `<p>Per comandare Spotify da Giro serve un collegamento gratuito (una volta sola, 3 minuti):</p>
+      <ol class="steps"><li>Vai su <b>developer.spotify.com/dashboard</b> e accedi con il tuo account Spotify.</li>
+      <li>Premi <b>Create app</b>: nome «Giro Mappe», descrizione a piacere.</li>
+      <li>In <b>Redirect URI</b> incolla questo indirizzo:<br><code id="spRed">${esc(red)}</code> <button class="btn small" id="spCopy">Copia</button></li>
+      <li>Spunta <b>Web API</b>, salva, apri <b>Settings</b> e copia il <b>Client ID</b>.</li></ol>
+      <label class="field"><span>Client ID di Spotify</span><input id="spId" value="${esc(settings.spotifyId || "")}" placeholder="32 lettere e numeri" autocomplete="off"></label>
+      <button class="btn primary" id="spGo" style="width:100%">Collega Spotify</button>
+      <p style="font-size:12px">Senza collegamento in guida trovi comunque il pulsante per aprire Spotify.</p>`}
+    <button class="btn" style="width:100%;margin-top:8px" data-close>Chiudi</button>`);
+  if ($("#spOff")) $("#spOff").onclick = () => { SPOT.tok = null; LS.set("gm.spot", null); toast("Spotify scollegato"); openMusic(); renderMusicBar(); };
+  if ($("#spCopy")) $("#spCopy").onclick = async () => { try { await navigator.clipboard.writeText(red); toast("Copiato"); } catch { toast(red, 5000); } };
+  if ($("#spGo")) $("#spGo").onclick = () => { settings.spotifyId = $("#spId").value.trim(); saveSettings(); spLogin(); };
+}
+async function musicVoice(t) {
+  if (!SPOT.tok) { sayIt("Collega Spotify dalle impostazioni per comandare la musica"); return; }
+  if (/prossim|successiv|salta|avanti/.test(t)) await spCmd("next");
+  else if (/precedent|indietro/.test(t)) await spCmd("prev");
+  else if (/pausa|ferma la musica|stop musica/.test(t)) { await sp("PUT", "/me/player/pause").catch(() => {}); setTimeout(spNow, 600); }
+  else { await sp("PUT", "/me/player/play").catch(() => toast("Apri Spotify sul telefono")); setTimeout(spNow, 600); }
+}
+
+/* ---------- Assistente vocale: domande e «Ehi Giro» a mani libere ---------- */
+async function voiceQA(t) {
+  const nv = state.nav, me = state.me;
+  if (/quanto manca|a che ora arriv|quando arriv|tra quanto arriv|orario di arrivo/.test(t)) {
+    if (nv && state.dest) { const rem = remainingTime(nv.route, nv.along); sayIt(`Mancano ${spokenDur(rem)}: arrivi alle ${fmtClock(new Date(Date.now() + rem * 1000))}`); }
+    else sayIt("Non stai navigando: dimmi dove vuoi andare");
+    return true;
+  }
+  if (/traffico/.test(t) && !/segnal/.test(t)) {
+    const pl = LS.get("gm.places", {});
+    const target = /casa/.test(t) ? pl.casa : /lavoro|ufficio/.test(t) ? pl.lavoro : null;
+    if (target && me && ttKey()) {
+      try { const s = (await tomtomRoutes([me.lon, me.lat], [target.lon, target.lat], ttKey(), { summary: true }))[0]; const d = s.trafficDelayInSeconds || 0;
+        sayIt(`Verso ${/casa/.test(t) ? "casa" : "il lavoro"} ci metti ${spokenDur(s.travelTimeInSeconds)}${d > 120 ? `, con ${spokenDur(d)} di ritardo per il traffico` : ", il traffico è scorrevole"}`); }
+      catch { sayIt("Non riesco a controllare il traffico adesso"); }
+    } else if (nv) { const d = nv.route.duration - (nv.route.baseDuration || nv.route.duration); sayIt(d > 120 ? `Sul percorso c'è traffico: circa ${spokenDur(d)} di ritardo` : "Sul percorso il traffico è scorrevole"); }
+    else sayIt("Chiedimi per esempio: c'è traffico verso casa?");
+    return true;
+  }
+  if (/che tempo|meteo|quanti gradi|temperatura|piove/.test(t)) {
+    await updateNowWeather(true);
+    const c = WXNOW.data && WXNOW.data.current;
+    sayIt(c ? `Adesso ci sono ${Math.round(c.temperature_2m)} gradi, ${WMO(c.weather_code)[1] || "cielo variabile"}` : "Meteo non disponibile ora");
+    return true;
+  }
+  if (/dove (sono|mi trovo|siamo)/.test(t)) {
+    if (!me) { sayIt("Non ho ancora la tua posizione"); return true; }
+    try {
+      const j = await fetchJSON(`https://api.tomtom.com/search/2/reverseGeocode/${me.lat},${me.lon}.json?key=${encodeURIComponent(ttKey())}&language=it-IT`, { timeout: 8000 });
+      const a = j.addresses[0].address;
+      sayIt(`Sei in ${a.streetName || "una strada senza nome"}${a.municipality ? ", a " + a.municipality : ""}`);
+    } catch { sayIt("Non riesco a capire la via in cui sei"); }
+    return true;
+  }
+  if (/\blimite\b/.test(t)) { sayIt(SL.cur && SL.cur.max ? `Il limite qui è ${SL.cur.max} chilometri orari` : "Non conosco il limite di questa strada"); return true; }
+  const rep = t.match(/segnala(?:re)?\s+(?:la |una |un |il |lo )?(polizia|posto di blocco|incidente|traffico|coda|autovelox|lavori|pericolo|strada chiusa|ostacolo|buca)/);
+  if (rep) {
+    const type = { polizia: "polizia", "posto di blocco": "polizia", incidente: "incidente", traffico: "traffico", coda: "traffico", autovelox: "autovelox", lavori: "lavori", pericolo: "pericolo", "strada chiusa": "chiusa", ostacolo: "ostacolo", buca: "pericolo" }[rep[1]];
+    const p = me || { lon: map.getCenter().lng, lat: map.getCenter().lat };
+    await Reports.add(type, p.lon, p.lat);
+    speak(`Segnalazione di ${REP[type].label.toLowerCase()} inviata, grazie`, true);
+    return true;
+  }
+  const av = t.match(/(evita|niente|senza|togli)\s+(le |gli |i )?(autostrad|pedagg|traghett)/);
+  if (av) {
+    const k = av[3].startsWith("autostrad") ? "avoidMotorways" : av[3].startsWith("pedagg") ? "avoidTolls" : "avoidFerries";
+    settings[k] = !/togli/.test(t); saveSettings(); homeEta.clear();
+    sayIt(settings[k] ? `Ok, evito ${av[3].startsWith("autostrad") ? "le autostrade" : av[3].startsWith("pedagg") ? "i pedaggi" : "i traghetti"}` : "Ok, tolto");
+    if (nv && nv.lastPos) reroute(nv.lastPos); else if (state.view === "route") calcRoutes();
+    return true;
+  }
+  if (/(ferma|termina|chiudi|interrompi|stop)\s*(la )?(navigazione|guida)|^stop$|^basta$/.test(t)) { if (nv) { stopNav(); speak("Navigazione terminata", true); } return true; }
+  if (/(canzone|brano|musica|spotify)|^(pausa|play)$/.test(t)) { await musicVoice(t); return true; }
+  if (/quanto (costa|spendo)|costo del viaggio|quanto pago/.test(t)) {
+    const r = nv ? nv.route : state.routes[state.sel];
+    if (r) { const c = tripCostValue(r.distance), toll = r.tollM ? r.tollM / 1000 * 0.078 : 0; sayIt(`Circa ${eur(c)} di ${FUEL_NAMES[settings.fuel].toLowerCase()}${toll >= 0.5 ? ` e ${eur(toll)} di pedaggio` : ""}`); }
+    else sayIt("Prima scegli una destinazione");
+    return true;
+  }
+  if (/statistich|punteggio/.test(t)) { openStats(); return true; }
+  if (/classifica|quanti punti/.test(t)) { openBoard(); return true; }
+  if (/parchegg/.test(t) && /(vicino|all'arrivo|arrivo|trova|cerca)/.test(t) && state.dest) { sayIt("Cerco parcheggi vicino all'arrivo"); openCategory(CATS.find((c) => c.id === "parcheggio"), "park"); return true; }
+  if (/(mezzi|autobus|bus|metro|treno)/.test(t) && /(come (ci )?arrivo|con i mezzi|prendo)/.test(t) && state.dest) { state.mode = "transit"; calcRoutes(); sayIt("Cerco i mezzi pubblici"); return true; }
+  return false;
+}
+let rec1 = null, hfRec = null, hfArmed = 0;
+const MIC_SVG = `<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`;
+function listenOnce(btn, toSearch) {
+  if (rec1) { rec1.stop(); return; }
+  if (hfRec) { try { hfRec.abort(); } catch {} hfRec = null; }
+  const r = new SR();
+  rec1 = r;
+  r.lang = "it-IT"; r.interimResults = true; r.maxAlternatives = 1;
+  btn.classList.add("listening");
+  const prev = searchInput.placeholder;
+  if (toSearch) searchInput.placeholder = "Ti ascolto… es. «portami a casa»";
+  else toast("Ti ascolto…", 2500);
+  let final = "", last = "";
+  r.onresult = (e) => {
+    last = Array.from(e.results).map((x) => x[0].transcript).join(" ");
+    if (toSearch) searchInput.value = last;
+    if (e.results[e.results.length - 1].isFinal) final = last;
+  };
+  r.onerror = (e) => { if (e.error === "not-allowed") toast("Consenti il microfono per usare i comandi vocali", 3500); };
+  r.onend = () => {
+    btn.classList.remove("listening"); searchInput.placeholder = prev; rec1 = null;
+    const txt = (final || last).trim();
+    if (txt) { if (!toSearch) toast("«" + txt + "»", 2500); voiceCommand(txt); } else if (toSearch) searchInput.value = "";
+    setTimeout(handsFreeUpdate, 800);
+  };
+  try { r.start(); } catch { btn.classList.remove("listening"); rec1 = null; }
+}
+function handsFreeUpdate() {
+  const want = !!(SR && settings.handsFree && state.nav && !state.nav.sim && !rec1);
+  if (want && !hfRec) {
+    const r = new SR();
+    r.lang = "it-IT"; r.continuous = true; r.interimResults = false;
+    r.onresult = (e) => {
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (!e.results[i].isFinal) continue;
+        const tx = e.results[i][0].transcript.toLowerCase().trim();
+        const m = tx.match(/(?:ehi|hey|ei|ok|ciao)\s+giro[,.!\s]*(.*)$/);
+        if (m) { if (m[1].trim().length > 2) voiceCommand(m[1]); else { hfArmed = Date.now(); speak("Dimmi", true); } }
+        else if (hfArmed && Date.now() - hfArmed < 8000) { hfArmed = 0; voiceCommand(tx); }
+      }
+    };
+    r.onerror = (e) => { if (e.error === "not-allowed") { settings.handsFree = false; saveSettings(); toast("Consenti il microfono per «Ehi Giro»"); } };
+    r.onend = () => { if (hfRec === r) { hfRec = null; setTimeout(handsFreeUpdate, 500); } };
+    try { r.start(); hfRec = r; } catch {}
+  } else if (!want && hfRec) { const r = hfRec; hfRec = null; try { r.abort(); } catch {} }
+}
+function setupVoice() {
+  if (!SR) return;
+  if (micBtn) { micBtn.classList.remove("hidden"); micBtn.onclick = () => listenOnce(micBtn, true); }
+  const fab = ensureEl("micFab", "button", "mic-fab", MIC_SVG);
+  fab.setAttribute("aria-label", "Parla con Giro");
+  fab.onclick = () => listenOnce(fab, false);
+}
+
+/* ---------- avvio/fine guida ---------- */
+function navExtras(on) {
+  handsFreeUpdate();
+  clearInterval(SPOT.timer);
+  if (on && SPOT.tok) { spNow(); SPOT.timer = setInterval(() => { if (!document.hidden) spNow(); }, 12000); }
+}
+
+/* ---------- pulsanti nuovi nei pannelli e nelle finestre ---------- */
+body.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  switch (b.dataset.act) {
+    case "trip-plan": planTrip(); break;
+    case "transit-walk": {
+      const r = state.routes[state.sel], leg = r && r.transit && r.transit.legs.find((l) => l.mode !== "WALK");
+      if (leg) { const stop = { name: "Fermata " + (leg.from.name || ""), sub: (leg.routeShortName ? "Linea " + leg.routeShortName : "") , lon: leg.from.lon, lat: leg.from.lat }; state.mode = "foot"; startDirections(stop); }
+      break;
+    }
+    case "park-add": { const c = LS.get("gm.car", null); if (c) setParkUntil(Math.max(Date.now(), c.until || Date.now()) + (+b.dataset.m) * 60000); break; }
+    case "park-clear": { const c = LS.get("gm.car", null); if (c) { delete c.until; LS.set("gm.car", c); showCarPlace(); } break; }
+    case "park-ics": parkICS(); break;
+  }
+});
+$("#modal").addEventListener("click", (e) => {
+  const o = e.target.closest("[data-open]");
+  if (o) { ({ stats: openStats, board: openBoard, music: openMusic, sos: openSosSettings })[o.dataset.open](); return; }
+  const ts = e.target.closest("[data-trip-stop]");
+  if (ts && tripPlan) {
+    const s = tripPlan.find((x) => x.k === +ts.dataset.tripStop), best = s && s.list[0];
+    if (best) { state.stop = { name: best.name, sub: best.sub, lon: best.lon, lat: best.lat, e: "☕" }; state.stopDone = false; closeModal(); toast(`Tappa aggiunta: ${best.name}`); calcRoutes(); }
+  }
+});
+if (settings.sosOn) sosStart();
+setupVoice();
+spHandleRedirect();
 
 /* =========================================================
  * Avvio
