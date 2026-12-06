@@ -178,18 +178,57 @@ function firstSymbolLayer() {
 }
 const EMPTY_FC = { type: "FeatureCollection", features: [] };
 
+// traffico come dati (vettoriale): colori scelti da noi. Verde = scorrevole, giallo = un po' di traffico, rosso = tanto traffico
+let flowVector = true;
+const flowVecUrl = (key) => `https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.pbf?key=${encodeURIComponent(key)}&tags=[traffic_level,road_closure,traffic_road_coverage,left_hand_traffic]&trafficLevelStep=0.05&t=${Math.floor(Date.now() / 120000)}`;
+function addVectorFlow(key, before) {
+  map.addSource("tt-flow", { type: "vector", tiles: [flowVecUrl(key)], minzoom: 0, maxzoom: 22, attribution: "Traffico © TomTom" });
+  const lvl = ["to-number", ["get", "traffic_level"], 1];
+  const closed = ["has", "road_closure"];
+  const oneSide = ["==", ["get", "traffic_road_coverage"], "one_side"];
+  map.addLayer({ id: "tt-flow", type: "line", source: "tt-flow", "source-layer": "Traffic flow", minzoom: 6,
+    filter: ["any", closed, ["<", lvl, 0.98]],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: {
+      "line-color": ["case", closed, "#a50e0e", ["<", lvl, 0.45], "#ea4335", ["<", lvl, 0.8], "#fbbc04", "#34a853"],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.2, 10, 2.2, 14, 3.6, 17, 6],
+      "line-opacity": ["case", closed, 1, ["<", lvl, 0.8], 0.95, 0.55],
+      // strade a doppio senso: ogni direzione sul suo lato (lo zoom deve stare fuori, regola di MapLibre)
+      "line-offset": ["interpolate", ["linear"], ["zoom"], 10, ["case", oneSide, 1, 0], 14, ["case", oneSide, 2.5, 0], 17, ["case", oneSide, 4.5, 0]],
+    } }, before);
+}
+// se le tessere vettoriali non funzionano torno alle immagini di TomTom
+map.on("error", (e) => {
+  if (e && !e.sourceId && e.error) console.warn("Mappa", e.error.message || e.error);
+  if (!flowVector || !e || e.sourceId !== "tt-flow") return;
+  console.warn("Traffico vettoriale non disponibile, uso le immagini", e.error);
+  flowVector = false;
+  try { if (map.getLayer("tt-flow")) map.removeLayer("tt-flow"); if (map.getSource("tt-flow")) map.removeSource("tt-flow"); } catch {}
+  const key = ttKey();
+  if (key && settings.traffic) {
+    map.addSource("tt-flow", { type: "raster", tileSize: 256, maxzoom: 22, attribution: "Traffico © TomTom",
+      tiles: [`https://api.tomtom.com/traffic/map/4/tile/flow/${settings.style === "scuro" ? "relative0-dark" : "relative0"}/{z}/{x}/{y}.png?key=${encodeURIComponent(key)}&tileSize=256`] });
+    map.addLayer({ id: "tt-flow", type: "raster", source: "tt-flow", minzoom: 6, paint: { "raster-opacity": 0.85 } }, map.getLayer("routes-alt") ? "route-alt-case" : firstSymbolLayer());
+  }
+});
 function addOverlayLayers() {
   const before = firstSymbolLayer();
   // traffico TomTom
   const key = ttKey();
   if (key && settings.traffic) {
     const dark = settings.style === "scuro";
-    map.addSource("tt-flow", { type: "raster", tileSize: 256, maxzoom: 22, attribution: "Traffico © TomTom",
-      tiles: [`https://api.tomtom.com/traffic/map/4/tile/flow/${dark ? "relative0-dark" : "relative0"}/{z}/{x}/{y}.png?key=${encodeURIComponent(key)}&tileSize=256`] });
-    map.addLayer({ id: "tt-flow", type: "raster", source: "tt-flow", minzoom: 6, paint: { "raster-opacity": 0.85 } }, before);
-    map.addSource("tt-inc", { type: "raster", tileSize: 256, maxzoom: 22,
-      tiles: [`https://api.tomtom.com/traffic/map/4/tile/incidents/s3/{z}/{x}/{y}.png?key=${encodeURIComponent(key)}`] });
-    map.addLayer({ id: "tt-inc", type: "raster", source: "tt-inc", minzoom: 9 }, before);
+    if (flowVector) addVectorFlow(key, before);
+    else {
+      map.addSource("tt-flow", { type: "raster", tileSize: 256, maxzoom: 22, attribution: "Traffico © TomTom",
+        tiles: [`https://api.tomtom.com/traffic/map/4/tile/flow/${dark ? "relative0-dark" : "relative0"}/{z}/{x}/{y}.png?key=${encodeURIComponent(key)}&tileSize=256`] });
+      map.addLayer({ id: "tt-flow", type: "raster", source: "tt-flow", minzoom: 6, paint: { "raster-opacity": 0.85 } }, before);
+    }
+    // icone incidenti di TomTom solo se i pericoli automatici sono spenti (altrimenti li disegno io)
+    if (!settings.hazards) {
+      map.addSource("tt-inc", { type: "raster", tileSize: 256, maxzoom: 22,
+        tiles: [`https://api.tomtom.com/traffic/map/4/tile/incidents/s3/{z}/{x}/{y}.png?key=${encodeURIComponent(key)}`] });
+      map.addLayer({ id: "tt-inc", type: "raster", source: "tt-inc", minzoom: 9 }, before);
+    }
   }
   map.addSource("routes-alt", { type: "geojson", data: EMPTY_FC });
   map.addSource("route", { type: "geojson", data: EMPTY_FC });
@@ -206,7 +245,9 @@ setInterval(() => {
   const src = map.getSource && map.getSource("tt-flow");
   if (src && src.setTiles && ttKey()) {
     const dark = settings.style === "scuro";
-    src.setTiles([`https://api.tomtom.com/traffic/map/4/tile/flow/${dark ? "relative0-dark" : "relative0"}/{z}/{x}/{y}.png?key=${encodeURIComponent(ttKey())}&tileSize=256&t=${Date.now()}`]);
+    try {
+      src.setTiles([flowVector ? flowVecUrl(ttKey()) : `https://api.tomtom.com/traffic/map/4/tile/flow/${dark ? "relative0-dark" : "relative0"}/{z}/{x}/{y}.png?key=${encodeURIComponent(ttKey())}&tileSize=256&t=${Date.now()}`]);
+    } catch (e) { console.warn(e); }
   }
 }, 120000);
 
@@ -288,6 +329,7 @@ function onPos(p) {
   parkDetect(state.me);
   if (state.nav) navUpdate(state.me);
   else placeMe(state.me.lon, state.me.lat, heading);
+  if (firstFix || !WXNOW.data) updateNowWeather();
   if (firstFix) {
     firstFix = false;
     if (!savedView && !state.place && !state.nav) map.flyTo({ center: cur, zoom: 15, duration: 1200 });
@@ -880,7 +922,8 @@ const TT_MAN = {
   SWITCH_PARALLEL_ROAD: ["fork", "slight right"], SWITCH_MAIN_ROAD: ["fork", "slight left"], TAKE_FERRY: ["notification"],
   WAYPOINT_LEFT: ["notification"], WAYPOINT_RIGHT: ["notification"], WAYPOINT_REACHED: ["notification"],
 };
-const TRAFFIC_COLORS = { 1: "#f9ab00", 2: "#e8710a", 3: "#d93025", 4: "#8b0000" };
+// un po' di traffico = giallo, tanto traffico = rosso, strada chiusa = rosso scuro
+const TRAFFIC_COLORS = { 1: "#fbbc04", 2: "#fbbc04", 3: "#ea4335", 4: "#a50e0e" };
 function normTomTom(r) {
   const coords = r.legs.flatMap((l) => l.points.map((p) => [p.longitude, p.latitude]));
   const cum = cumDist(coords);
@@ -1157,6 +1200,8 @@ function stopNav() {
   document.body.classList.remove("navigating");
   $("#navBanner").classList.add("hidden");
   $("#speedBubble").classList.add("hidden");
+  $("#speedBubble").classList.remove("over");
+  speedLimitReset();
   $("#recenterBtn").classList.add("hidden");
   $("#navAlert").classList.add("hidden");
   setMeLook(false);
@@ -1278,6 +1323,7 @@ function navUpdate(pos) {
   if (es) es.textContent = `${fmtDist(remaining)} · arrivo ${fmtClock(new Date(Date.now() + remT * 1000))}`;
   const sp = pos.speed != null ? Math.round(pos.speed * 3.6) : 0;
   $("#speedVal").textContent = sp;
+  speedLimitUpdate(pos);
 
   // telecamera che segue
   if (state.follow) {
@@ -1681,7 +1727,7 @@ $("#layersBtn").onclick = () => {
          ["satellite", "Satellite", "linear-gradient(135deg,#3d5a3a 0 35%,#6b7b4f 35% 60%,#8a7f68 60%)"]]
         .map(([id, n, bg]) => `<button class="style-opt ${settings.style === id ? "on" : ""}" data-style="${id}"><div class="sw" style="background:${bg}"></div>${n}</button>`).join("")}
     </div>
-    <label class="switch-row"><span>Traffico in tempo reale<small>${key ? "Dati TomTom" : "Richiede una chiave TomTom gratuita (menu ☰)"}</small></span><span class="switch"><input type="checkbox" data-set="traffic" ${settings.traffic && key ? "checked" : ""} ${key ? "" : "disabled"}><i></i></span></label>
+    <label class="switch-row"><span>Traffico in tempo reale<small>${key ? `<span class="tr-leg"><i style="background:#34a853"></i>scorrevole <i style="background:#fbbc04"></i>un po' di traffico <i style="background:#ea4335"></i>tanto traffico</span>` : "Richiede una chiave TomTom gratuita (menu ☰)"}</small></span><span class="switch"><input type="checkbox" data-set="traffic" ${settings.traffic && key ? "checked" : ""} ${key ? "" : "disabled"}><i></i></span></label>
     <label class="switch-row"><span>Segnalazioni<small>Polizia, incidenti, pericoli…</small></span><span class="switch"><input type="checkbox" data-set="reports" ${settings.reports ? "checked" : ""}><i></i></span></label>
     <label class="switch-row"><span>Pericoli e strade chiuse<small>${key ? "Incidenti, lavori, veicoli fermi, nebbia, ghiaccio (TomTom, automatico)" : "Richiede la chiave TomTom"}</small></span><span class="switch"><input type="checkbox" data-set="hazards" ${settings.hazards && key ? "checked" : ""} ${key ? "" : "disabled"}><i></i></span></label>
     <label class="switch-row" style="border:0"><span>Autovelox fissi<small>Sulla mappa e avvisi in guida, con «rallenta» se superi il limite</small></span><span class="switch"><input type="checkbox" data-set="cameras" ${settings.cameras ? "checked" : ""}><i></i></span></label>
@@ -1695,7 +1741,7 @@ $("#modal").addEventListener("change", (e) => {
   if (s === "reports") Reports.render();
   if (s === "cameras" && !settings.cameras) clearCameras();
   if (s === "cameras" && settings.cameras) map.fire("moveend");
-  if (s === "hazards") { if (settings.hazards) { Incidents.t = 0; map.fire("moveend"); } else clearIncidents(); refreshNavAlerts(); }
+  if (s === "hazards") { if (settings.hazards) { Incidents.t = 0; map.fire("moveend"); } else clearIncidents(); refreshNavAlerts(); applyStyle(settings.style); }
   if (s.startsWith("avoid")) { homeEta.clear(); if (state.view === "route") calcRoutes(); }
 });
 $("#modal").addEventListener("click", (e) => {
@@ -2033,7 +2079,7 @@ async function homeEtas() {
       } catch { continue; }
     }
     const el = body.querySelector(`[data-eta="${k}"]`);
-    if (el) { el.textContent = fmtDur(c.dur); el.style.color = c.delay > 600 ? "var(--red)" : c.delay > 180 ? "#b06000" : "var(--green)"; el.title = c.delay > 60 ? `+${fmtDur(c.delay)} per traffico` : "Traffico scorrevole"; }
+    if (el) { el.textContent = fmtDur(c.dur); el.style.color = c.delay > 600 ? "var(--red)" : c.delay > 180 ? "#b08300" : "var(--green)"; el.title = c.delay > 60 ? `+${fmtDur(c.delay)} per traffico` : "Traffico scorrevole"; }
   }
 }
 
@@ -2124,6 +2170,143 @@ async function voiceCommand(raw) {
     else { searchInput.focus(); renderResults(list, "Nessun risultato"); }
   } catch { toast("Ricerca non disponibile"); }
 }
+
+/* ---------- Temperatura in tempo reale ---------- */
+const wxChip = $("#wxChip");
+const WXNOW = { data: null, at: null, t: 0, busy: false };
+function wxIcon(code, day) { const [ico] = WMO(code); return !day && (code <= 2) ? "🌙" : ico; }
+async function updateNowWeather(force) {
+  const p = state.me ? [state.me.lon, state.me.lat] : (map.getZoom() >= 8 ? [map.getCenter().lng, map.getCenter().lat] : null);
+  if (!p || WXNOW.busy) return;
+  if (!force && WXNOW.data && Date.now() - WXNOW.t < 10 * 60000 && haversine(WXNOW.at, p) < 5000) return;
+  WXNOW.busy = true;
+  try {
+    const j = await fetchJSON(`https://api.open-meteo.com/v1/forecast?latitude=${p[1].toFixed(3)}&longitude=${p[0].toFixed(3)}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day,relative_humidity_2m&hourly=temperature_2m,precipitation_probability,weather_code&forecast_days=2&timezone=auto`, { timeout: 8000 });
+    WXNOW.data = j; WXNOW.at = p; WXNOW.t = Date.now();
+    const c = j.current;
+    wxChip.innerHTML = `<span class="emo">${wxIcon(c.weather_code, c.is_day)}</span><b>${Math.round(c.temperature_2m)}°</b>`;
+    wxChip.classList.remove("hidden");
+    // con ghiaccio possibile lo dico anche in guida
+    if (state.nav && !state.nav.sim && c.temperature_2m <= 1 && !state.nav.iceSaid) { state.nav.iceSaid = true; speak(`Fuori ci sono ${Math.round(c.temperature_2m)} gradi: attenzione al ghiaccio.`, false); }
+  } catch (e) { console.warn("Meteo", e); }
+  finally { WXNOW.busy = false; }
+}
+wxChip.onclick = () => {
+  const j = WXNOW.data;
+  if (!j) return;
+  const c = j.current, [ico, txt] = WMO(c.weather_code);
+  const nowIdx = Math.max(0, j.hourly.time.findIndex((t) => t >= c.time.slice(0, 13)));
+  const hours = j.hourly.time.slice(nowIdx + 1, nowIdx + 9).map((t, k) => {
+    const i = nowIdx + 1 + k, pop = j.hourly.precipitation_probability ? j.hourly.precipitation_probability[i] : null;
+    return `<div class="wx-h"><small>${t.slice(11, 16)}</small><span class="emo">${WMO(j.hourly.weather_code[i])[0]}</span><b>${Math.round(j.hourly.temperature_2m[i])}°</b>${pop != null && pop >= 20 ? `<small class="pop">${pop}%</small>` : "<small>&nbsp;</small>"}</div>`;
+  }).join("");
+  const tip = wxAdvice({ temp: c.temperature_2m, code: c.weather_code, pop: j.hourly.precipitation_probability ? j.hourly.precipitation_probability[nowIdx] : null });
+  openModal(`<div class="wx-big"><span class="emo">${wxIcon(c.weather_code, c.is_day)}</span><div><b>${Math.round(c.temperature_2m)}°</b><span>${esc(txt.charAt(0).toUpperCase() + txt.slice(1))}</span></div></div>
+    <p>Percepita ${Math.round(c.apparent_temperature)}° · vento ${Math.round(c.wind_speed_10m)} km/h · umidità ${Math.round(c.relative_humidity_2m)}%${tip ? `<br><b style="color:#b06000">${esc(tip.replace(/ all'arrivo/g, "").replace("Possibile neve:", "Neve:"))}</b>` : ""}</p>
+    <div class="wx-hours">${hours}</div>
+    <p style="font-size:12px">Aggiornato alle ${fmtClock(new Date(WXNOW.t))} · Open-Meteo</p>
+    <button class="btn" style="width:100%" data-close>Chiudi</button>`);
+};
+setInterval(() => { if (!document.hidden) updateNowWeather(); }, 60000);
+map.on("moveend", () => { if (!state.me) updateNowWeather(); });
+
+/* ---------- Limite di velocità della strada (OpenStreetMap) ---------- */
+const SL = { ways: [], center: null, radius: 0, busy: false, cur: null, cand: null, candN: 0, lastMatch: 0, overSince: 0, said: {} };
+const limitSign = $("#limitSign");
+function parseMaxspeed(v) {
+  if (!v) return null;
+  v = String(v).trim().toLowerCase();
+  const zone = { "it:urban": 50, "it:rural": 90, "it:trunk": 110, "it:motorway": 130, "it:living_street": 10, "it:bicycle_road": 30, "it:zone30": 30, "it:school": 30 };
+  if (zone[v]) return zone[v];
+  const m = v.match(/^(\d+)\s*(mph)?/);
+  if (!m) return null;
+  return m[2] ? Math.round(+m[1] * 1.609) : +m[1];
+}
+const HW_DEFAULT = { motorway: 130, motorway_link: 80, living_street: 10 };
+async function loadSpeedWays(here, speed) {
+  if (SL.busy) return;
+  SL.busy = true;
+  const r = clamp((speed || 14) * 100, 1200, 4500); // più vai veloce, più strada carico
+  const dLat = r / 111000, dLon = r / (111000 * Math.cos(here[1] * Math.PI / 180));
+  const bb = `${(here[1] - dLat).toFixed(5)},${(here[0] - dLon).toFixed(5)},${(here[1] + dLat).toFixed(5)},${(here[0] + dLon).toFixed(5)}`;
+  const hw = "motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service";
+  const q = `[out:json][timeout:20];(way["highway"~"^(${hw})$"]["maxspeed"](${bb});way["highway"~"^(${hw})$"]["maxspeed:forward"](${bb});way["highway"~"^(${hw})$"]["maxspeed:type"](${bb});way["highway"~"^(motorway|motorway_link|living_street)$"](${bb}););out tags geom;`;
+  for (const host of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+    try {
+      const j = await fetchJSON(host, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" }, timeout: 20000 });
+      SL.ways = (j.elements || []).filter((w) => w.type === "way" && w.geometry && w.geometry.length > 1).map((w) => {
+        const t = w.tags || {};
+        const def = HW_DEFAULT[t.highway] || null;
+        return { id: w.id, hw: t.highway, oneway: t.oneway === "yes" || t.highway === "motorway" || t.junction === "roundabout",
+          max: parseMaxspeed(t.maxspeed) || parseMaxspeed(t["maxspeed:type"]) || def,
+          fwd: parseMaxspeed(t["maxspeed:forward"]), bwd: parseMaxspeed(t["maxspeed:backward"]),
+          name: t.name || t.ref || "", g: w.geometry.map((p) => [p.lon, p.lat]) };
+      }).filter((w) => w.max || w.fwd || w.bwd);
+      SL.center = here; SL.radius = r;
+      break;
+    } catch (e) { console.warn("Limiti di velocità", host, e); }
+  }
+  SL.busy = false;
+}
+// distanza (m) dal punto al segmento a-b, in metri locali
+function segDist(p, a, b) {
+  const kx = 111320 * Math.cos(p[1] * Math.PI / 180), ky = 110540;
+  const ax = (a[0] - p[0]) * kx, ay = (a[1] - p[1]) * ky, bx = (b[0] - p[0]) * kx, by = (b[1] - p[1]) * ky;
+  const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+  const t = L ? clamp(-(ax * dx + ay * dy) / L, 0, 1) : 0;
+  return Math.hypot(ax + t * dx, ay + t * dy);
+}
+function matchLimit(here, heading) {
+  let best = null;
+  for (const w of SL.ways) {
+    for (let i = 1; i < w.g.length; i++) {
+      const d = segDist(here, w.g[i - 1], w.g[i]);
+      if (d > 22) continue;
+      let dir = 0, pen = 0;
+      if (heading != null) {
+        const sb = bearing(w.g[i - 1], w.g[i]);
+        const diff = Math.abs(((heading - sb + 540) % 360) - 180); // 0 = stesso verso
+        dir = diff < 90 ? 1 : -1;
+        const along = Math.min(diff, 180 - diff); // quanto la strada è allineata a dove vai
+        pen = along > 50 ? 30 : along / 3;
+        if (w.oneway && dir < 0) pen += 30;
+      }
+      const score = d + pen;
+      if (!best || score < best.score) best = { score, w, dir };
+    }
+  }
+  if (!best || best.score > 40) return null;
+  const w = best.w;
+  return { id: w.id + (best.dir < 0 ? "b" : "f"), max: (best.dir < 0 ? w.bwd : w.fwd) || w.max, name: w.name };
+}
+function speedLimitUpdate(pos) {
+  if (state.mode !== "car") { limitSign.classList.add("hidden"); return; }
+  const here = [pos.lon, pos.lat];
+  if (!SL.busy && (!SL.center || haversine(SL.center, here) > SL.radius * 0.6)) loadSpeedWays(here, pos.speed);
+  const m = SL.ways.length ? matchLimit(here, state.nav && state.nav.heading != null ? state.nav.heading : pos.heading) : null;
+  // cambio limite solo dopo 2 conferme di fila (evito salti agli incroci)
+  if (m) {
+    if (SL.cand && SL.cand.id === m.id) SL.candN++; else { SL.cand = m; SL.candN = 1; }
+    if (SL.candN >= 2 || !SL.cur) SL.cur = SL.cand;
+    SL.lastMatch = Date.now();
+  } else if (SL.cur && Date.now() - SL.lastMatch > 25000) SL.cur = null;
+  const lim = SL.cur && SL.cur.max;
+  limitSign.classList.toggle("hidden", !lim);
+  if (lim) $("#limitVal").textContent = lim;
+  const kmh = pos.speed != null ? pos.speed * 3.6 : 0;
+  const over = lim && kmh > lim + Math.max(5, lim * 0.05);
+  $("#speedBubble").classList.toggle("over", !!over);
+  limitSign.classList.toggle("blink", !!over);
+  if (over) {
+    if (!SL.overSince) SL.overSince = Date.now();
+    const key = SL.cur.id + ":" + lim;
+    if (Date.now() - SL.overSince > 4000 && !SL.said[key]) {
+      SL.said[key] = true;
+      speak(`Attenzione, limite ${lim}. Stai andando a ${Math.round(kmh)}.`, false);
+    }
+  } else SL.overSince = 0;
+}
+function speedLimitReset() { SL.cur = null; SL.cand = null; SL.said = {}; SL.overSince = 0; limitSign.classList.add("hidden"); limitSign.classList.remove("blink"); }
 
 /* ---------- Dov'è la mia auto: sticker sulla mappa e parcheggio automatico ---------- */
 const CAR_COLORS = ["#1a73e8", "#d93025", "#188038", "#f9ab00", "#202124", "#ffffff", "#9334e6"];
@@ -2250,4 +2433,4 @@ setInterval(() => Reports.render(), 60000);
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 
 // per i test automatici
-window.__giro = { state, map, settings, Reports, snapToRoute, normOsrm, osrmText, voiceCommand, parkDetect, Incidents, Cameras };
+window.__giro = { state, map, settings, Reports, snapToRoute, normOsrm, osrmText, voiceCommand, parkDetect, Incidents, Cameras, SL, WXNOW };

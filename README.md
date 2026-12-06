@@ -12,6 +12,9 @@ Funzioni intelligenti:
 - **Dov'è la mia auto**: sticker dell'auto sulla mappa; il parcheggio si salva da solo quando arrivi, quando chiudi la guida o quando l'app capisce che hai smesso di guidare (anche senza navigatore)
 - **Pericoli automatici** (TomTom): strade chiuse, incidenti, lavori, veicoli fermi, nebbia, ghiaccio, allagamenti; con strada chiusa sul percorso ricalcola da solo
 - **Autovelox** sempre sulla mappa, con avviso «Rallenta» se superi il limite
+- **Limite di velocità** della strada in cui sei (cartello in guida, da OpenStreetMap) con avviso se lo superi
+- **Temperatura in tempo reale** sulla mappa, con le prossime ore
+- **Colori del traffico**: giallo = un po' di traffico, rosso = tanto traffico, rosso scuro = strada chiusa
 - **Tempi in tempo reale** per Casa e Lavoro nella schermata iniziale
 - **Evita pedaggi, autostrade e traghetti**
 - **Condividi l'orario di arrivo** durante la guida

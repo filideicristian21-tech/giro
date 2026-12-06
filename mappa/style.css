@@ -95,7 +95,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .route-opt.on { border-color: var(--blue); background: #f2f6fe; }
 .route-time { font-size: 20px; font-weight: 700; }
 .route-time.t-ok { color: var(--green); }
-.route-time.t-mid { color: #b06000; }
+.route-time.t-mid { color: #b08300; }
 .route-time.t-bad { color: var(--red); }
 .route-meta { font-size: 13px; color: var(--muted); margin-top: 2px; }
 .route-tag { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 10px; background: #e6f4ea; color: var(--green); margin-left: auto; flex: none; }
@@ -232,3 +232,23 @@ body[data-view="route"] .report-fab { display: none; }
 .car-col.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--blue); }
 @media (prefers-reduced-motion: reduce) { .car-sticker { animation: none; } }
 .car-sticker svg path, .car-sticker svg circle, .car-card svg path, .car-card svg circle { stroke-linecap: round; }
+
+/* ---------- Temperatura, limite di velocità ---------- */
+.wx-chip { position: absolute; left: 10px; top: calc(var(--safe-top) + 68px); z-index: 15; display: flex; align-items: center; gap: 5px; height: 36px; padding: 0 12px 0 10px; border: 0; border-radius: 18px; background: var(--bg); color: var(--text); box-shadow: var(--shadow); font: inherit; font-size: 15px; cursor: pointer; }
+.wx-chip .emo { font-size: 17px; }
+body.navigating .wx-chip { top: auto; left: 86px; bottom: calc(var(--sheet-h) + 30px); transition: bottom .25s; }
+.limit-sign { position: absolute; left: 14px; bottom: calc(var(--sheet-h) + 90px); z-index: 16; width: 60px; height: 60px; border-radius: 50%; background: #fff; border: 6px solid #d93025; box-shadow: var(--shadow); display: grid; place-items: center; font-weight: 800; font-size: 22px; color: #111; letter-spacing: -.5px; transition: bottom .25s; }
+.limit-sign.blink { animation: limBlink 1s ease-in-out infinite; }
+@keyframes limBlink { 50% { transform: scale(1.12); box-shadow: 0 0 0 6px rgba(217,48,37,.25); } }
+.wx-big { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
+.wx-big .emo { font-size: 46px; }
+.wx-big b { display: block; font-size: 40px; line-height: 1; }
+.wx-big span { color: var(--muted); }
+.wx-hours { display: flex; gap: 6px; overflow-x: auto; margin: 10px 0; padding-bottom: 4px; }
+.wx-h { flex: 0 0 auto; min-width: 54px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 4px; border-radius: 12px; background: var(--chip); }
+.wx-h small { font-size: 11px; color: var(--muted); }
+.wx-h small.pop { color: #1a73e8; font-weight: 600; }
+.wx-h .emo { font-size: 20px; }
+@media (prefers-reduced-motion: reduce) { .limit-sign.blink { animation: none; } }
+.tr-leg { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.tr-leg i { display: inline-block; width: 14px; height: 5px; border-radius: 3px; margin-left: 4px; }
