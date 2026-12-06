@@ -255,3 +255,21 @@ body.navigating .wx-chip { top: auto; left: 86px; bottom: calc(var(--sheet-h) + 
 .geo-help { font-size: 13.5px; line-height: 1.45; background: #fef7e0; color: #3c2f00; border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; }
 .geo-help ol { margin: 6px 0 0; padding-left: 18px; }
 .geo-help li { margin-bottom: 4px; }
+
+/* ---------- Carburante, costo viaggio, ZTL, corsie ---------- */
+.fuel-opts { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.route-meta.cost { color: var(--text); font-weight: 500; }
+.res-dist.price { text-align: right; white-space: nowrap; }
+.res-dist.price b { display: block; font-size: 15px; color: var(--text); font-variant-numeric: tabular-nums; }
+.res-dist.price small { font-size: 11.5px; color: var(--muted); }
+.cheap { display: inline-block; font-size: 11px; font-weight: 700; color: #0d652d; background: #e6f4ea; border-radius: 6px; padding: 1px 6px; vertical-align: 2px; }
+.ztl-warn { display: flex; gap: 10px; align-items: flex-start; background: #fce8e6; color: #5f0d07; border-radius: 14px; padding: 10px 12px; margin: 0 0 10px; }
+.ztl-warn .emo { font-size: 22px; line-height: 1.2; }
+.ztl-warn b { display: block; font-size: 14.5px; }
+.ztl-warn small { display: block; font-size: 12.5px; margin: 2px 0 8px; color: #7a2a22; }
+.ztl-warn .btn.small { background: #fff; }
+.nav-lanes { display: flex; justify-content: center; gap: 4px; margin-top: 8px; padding: 6px 8px; border-radius: 14px; background: #0b5d31; }
+.nav-lanes .lane { width: 40px; height: 44px; display: grid; place-items: center; border-radius: 8px; }
+.nav-lanes .lane.on { background: rgba(255,255,255,.16); }
+.nav-lanes .lane svg { width: 32px; height: 32px; }
+.nav-lanes .lane + .lane { border-left: 2px dashed rgba(255,255,255,.35); border-radius: 0 8px 8px 0; }

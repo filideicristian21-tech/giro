@@ -11,5 +11,7 @@
  * Guida completa: mappa/SETUP.md
  */
 window.GIRO_MAPPE = {
-  tomtomKey: "pXjqVwfN9ieQrUZgMpzfDEMNspTkHONu"
+  tomtomKey: "pXjqVwfN9ieQrUZgMpzfDEMNspTkHONu",
+  // server di Giro: segnalazioni condivise tra tutti e prezzi carburanti del Ministero
+  api: "https://giro-app-beta.vercel.app"
 };

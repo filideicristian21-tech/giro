@@ -15,6 +15,11 @@ Funzioni intelligenti:
 - **Limite di velocità** della strada in cui sei (cartello in guida, da OpenStreetMap) con avviso se lo superi
 - **Temperatura in tempo reale** sulla mappa, con le prossime ore
 - **Colori del traffico**: giallo = un po' di traffico, rosso = tanto traffico, rosso scuro = strada chiusa
+- **Segnalazioni condivise**: polizia, incidenti, autovelox mobili… visibili a tutti (server Giro su Vercel)
+- **Benzina più economica**: prezzi ufficiali del Ministero vicino a te e lungo il percorso (benzina, diesel, GPL, metano)
+- **Costo del viaggio**: carburante in base al consumo della tua auto + pedaggio stimato
+- **Avvisi ZTL** (OpenStreetMap): sul percorso e in guida, con orari quando disponibili
+- **Corsie agli svincoli** (TomTom) e **mappa scura automatica** di notte e nelle gallerie
 - **Tempi in tempo reale** per Casa e Lavoro nella schermata iniziale
 - **Evita pedaggi, autostrade e traghetti**
 - **Condividi l'orario di arrivo** durante la guida

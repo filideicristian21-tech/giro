@@ -89,7 +89,7 @@ const devId = LS.get("gm.dev") || (() => { const id = Math.random().toString(36)
 /* =========================================================
  * Impostazioni e stato
  * ======================================================= */
-const settings = Object.assign({ tomtomKey: "", voice: true, style: "standard", traffic: true, cameras: true, reports: true, hazards: true, autoPark: true, carColor: "#1a73e8" }, LS.get("gm.settings", {}));
+const settings = Object.assign({ tomtomKey: "", voice: true, style: "standard", traffic: true, cameras: true, reports: true, hazards: true, autoPark: true, carColor: "#1a73e8", fuel: "b", kmpl: 15, autoNight: true }, LS.get("gm.settings", {}));
 const saveSettings = () => LS.set("gm.settings", settings);
 const ttKey = () => (settings.tomtomKey || (window.GIRO_MAPPE && window.GIRO_MAPPE.tomtomKey) || "").trim();
 
@@ -164,7 +164,26 @@ const map = new maplibregl.Map({
 });
 map.touchZoomRotate.enableRotation();
 
+// mappa scura in automatico di notte e nelle gallerie (solo se usi lo stile Standard)
+let SUN = null; // { rise, set } in ms, dal meteo
+const SUN_FALLBACK = { rise: [7.6, 7.1, 6.4, 6.6, 5.9, 5.6, 5.8, 6.3, 7.0, 7.5, 7.0, 7.4], set: [17.0, 17.6, 18.2, 19.8, 20.4, 20.9, 20.9, 20.3, 19.4, 18.4, 17.0, 16.7] };
+function isNight() {
+  const now = new Date();
+  if (SUN && Math.abs(SUN.rise - now) < 36 * 3600000) return now < SUN.rise || now > SUN.set;
+  const h = now.getHours() + now.getMinutes() / 60, m = now.getMonth();
+  return h < SUN_FALLBACK.rise[m] || h > SUN_FALLBACK.set[m];
+}
+function effectiveStyle() {
+  if (settings.style === "standard" && settings.autoNight && (isNight() || state.inTunnel)) return "scuro";
+  return settings.style;
+}
+let styleNow = null;
+function refreshStyle() { const s = effectiveStyle(); if (s !== styleNow) applyStyle(s); }
+setInterval(refreshStyle, 60000);
 async function applyStyle(id) {
+  if (id === settings.style) id = effectiveStyle();
+  styleNow = id;
+  document.body.classList.toggle("night", id === "scuro");
   const style = await loadStyle(id);
   map.setStyle(style, { diff: false });
 }
@@ -602,6 +621,7 @@ function routeHTML() {
           <div class="route-time ${cls}">${fmtDur(r.duration)}</div>
           <div class="route-meta">${fmtDist(r.distance)}${r.via ? " · via " + esc(r.via) : ""}</div>
           ${state.mode === "car" && delay > 90 ? `<div class="route-meta">${r.live ? "+" + fmtDur(delay) + " per traffico" : "≈ +" + fmtDur(delay) + " traffico stimato"}</div>` : ""}
+          ${state.mode === "car" ? tripCostHTML(r) : ""}
         </div>
         ${r.duration === best && state.routes.length > 1 ? `<span class="route-tag">Più veloce</span>` : ""}
       </button>`;
@@ -636,6 +656,7 @@ function routeHTML() {
     </div>
     <div class="modes">${["car", "bike", "foot"].map((m) => `<button class="mode ${state.mode === m ? "on" : ""}" data-act="mode" data-m="${m}">${MODE_ICONS[m]}${MODE_NAMES[m]}</button>`).join("")}</div>
     ${smart}
+    ${state.mode === "car" ? `<div id="ztlWarn"></div>` : ""}
     ${list}`;
 }
 function navHTML() {
@@ -960,10 +981,17 @@ function normTomTom(r) {
     from: s.startPointIndex, to: s.endPointIndex,
     level: s.simpleCategory === "ROAD_CLOSURE" ? 4 : clamp(s.magnitudeOfDelay || 1, 1, 4),
   }));
+  // tratti a pedaggio, gallerie e corsie (per costo del viaggio, modalità notte e frecce delle corsie)
+  const secs = (t) => (r.sections || []).filter((s) => s.sectionType === t);
+  const tolls = secs("TOLL_ROAD").map((s) => ({ from: s.startPointIndex, to: s.endPointIndex, m: (cum[s.endPointIndex] || 0) - (cum[s.startPointIndex] || 0) }));
+  const tunnels = secs("TUNNEL").map((s) => ({ a: cum[s.startPointIndex] || 0, b: cum[s.endPointIndex] || 0 }));
+  const lanes = secs("LANES").filter((s) => Array.isArray(s.lanes) && s.lanes.length > 1)
+    .map((s) => ({ a: cum[s.startPointIndex] || 0, b: cum[s.endPointIndex] || 0, lanes: s.lanes.map((l) => ({ d: l.directions || [], f: l.follow || null })) }));
   return { coords, cum, distance: total, rawDuration: sum.travelTimeInSeconds, factor: 1, duration: sum.travelTimeInSeconds,
     baseDuration: sum.noTrafficTravelTimeInSeconds || sum.travelTimeInSeconds - (sum.trafficDelayInSeconds || 0),
-    steps, traffic, live: true, source: "tomtom", via: viaOf(steps, total) };
+    steps, traffic, tolls, tollM: tolls.reduce((a, t) => a + t.m, 0), tunnels, lanes, live: true, source: "tomtom", via: viaOf(steps, total) };
 }
+let ttLanes = !(Date.now() - (LS.get("gm.noLanes", 0) || 0) < 7 * 86400000);
 // cosa evitare nei percorsi in auto (impostazioni)
 function avoidList() {
   return [settings.avoidTolls && "tollRoads", settings.avoidMotorways && "motorways", settings.avoidFerries && "ferries"].filter(Boolean);
@@ -977,8 +1005,14 @@ async function tomtomRoutes(a, b, key, opt = {}) {
     `&maxAlternatives=${opt.via || opt.summary ? 0 : 2}` +
     (opt.summary
       ? `&routeRepresentation=summaryOnly&departAt=${encodeURIComponent(opt.departAt || "now")}`
-      : `&instructionsType=text&sectionType=traffic&computeTravelTimeFor=all&routeRepresentation=polyline`);
-  const j = await fetchJSON(url, { timeout: 15000 });
+      : `&instructionsType=text&sectionType=traffic&sectionType=tollRoad&sectionType=tunnel${ttLanes ? "&sectionType=lanes" : ""}&computeTravelTimeFor=all&routeRepresentation=polyline`);
+  let j;
+  try { j = await fetchJSON(url, { timeout: 15000 }); }
+  catch (e) {
+    // le corsie richiedono la guida "estesa": se la chiave non la include riprovo senza
+    if (!opt.summary && ttLanes && /HTTP 4/.test(String(e && e.message))) { ttLanes = false; LS.set("gm.noLanes", Date.now()); return tomtomRoutes(a, b, key, opt); }
+    throw e;
+  }
   if (!j.routes || !j.routes.length) throw new Error("Nessun percorso");
   return opt.summary ? j.routes.map((r) => r.summary) : j.routes.map(normTomTom);
 }
@@ -1222,6 +1256,8 @@ function stopNav() {
   $("#speedBubble").classList.add("hidden");
   $("#speedBubble").classList.remove("over");
   speedLimitReset();
+  navLanesEl.classList.add("hidden");
+  if (state.inTunnel) { state.inTunnel = false; refreshStyle(); }
   $("#recenterBtn").classList.add("hidden");
   $("#navAlert").classList.add("hidden");
   setMeLook(false);
@@ -1344,6 +1380,9 @@ function navUpdate(pos) {
   const sp = pos.speed != null ? Math.round(pos.speed * 3.6) : 0;
   $("#speedVal").textContent = sp;
   speedLimitUpdate(pos);
+  navLanes(nv);
+  const inT = !pos.sim && (r.tunnels || []).some((t) => t.b - t.a > 300 && nv.along >= t.a - 20 && nv.along <= t.b);
+  if (inT !== !!state.inTunnel) { state.inTunnel = inT; refreshStyle(); }
 
   // telecamera che segue
   if (state.follow) {
@@ -1357,6 +1396,8 @@ function navUpdate(pos) {
   if (settings.cameras && (!nv.lastCamFetch || haversine(nv.lastCamFetch, here) > 10000)) { nv.lastCamFetch = here; loadCameras(here); }
   // pericoli e strade chiuse lungo il percorso
   navIncidents(here);
+  // ZTL della zona in cui stai guidando
+  if (state.mode === "car" && !ZTL.busy && (!ZTL.center || haversine(ZTL.center, here) > 8000)) loadZTL(here);
   // traffico in tempo reale: cerco un percorso più veloce ogni 4 minuti
   if (r.live && !pos.sim && Date.now() - nv.lastFaster > 240000 && !nv.rerouting) { nv.lastFaster = Date.now(); checkFaster(here, remT); }
 }
@@ -1438,7 +1479,20 @@ const REP = {
 };
 const Reports = {
   list: [], shared: false, fs: null, markers: new Map(),
+  api: null,
   async init() {
+    const api = window.GIRO_MAPPE && window.GIRO_MAPPE.api;
+    if (api) {
+      this.api = api.replace(/\/$/, "");
+      const ok = await this.pull();
+      if (ok) {
+        this.shared = true;
+        setInterval(() => { if (!document.hidden) this.pull(); }, 30000);
+        document.addEventListener("visibilitychange", () => { if (!document.hidden) this.pull(); });
+        return;
+      }
+      this.api = null;
+    }
     const cfg = window.GIRO_FIREBASE;
     const ok = cfg && cfg.apiKey && cfg.projectId && !/YOUR_/.test(cfg.apiKey + cfg.projectId);
     if (ok) {
@@ -1465,10 +1519,36 @@ const Reports = {
     this.list = LS.get("gm.reports", []).filter((r) => r.exp > Date.now());
     this.render();
   },
+  async pull() {
+    try {
+      const j = await fetchJSON(this.api + "/api/segnalazioni", { timeout: 10000 });
+      const pending = this.list.filter((r) => r.pending && !j.list.some((x) => x.id === r.id));
+      this.list = j.list.concat(pending);
+      this.render();
+      return true;
+    } catch (e) { console.warn("Segnalazioni", e); return false; }
+  },
+  async post(body) {
+    // testo semplice: niente richiesta preliminare CORS, più veloce
+    const r = await fetch(this.api + "/api/segnalazioni", { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ ...body, by: devId }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.status);
+    return j;
+  },
   visible() { return this.list.filter((r) => r.exp > Date.now() && (r.gone || 0) < Math.max(2, (r.up || 0) + 1)); },
   async add(type, lon, lat) {
     const t = Date.now();
     const rep = { type, lon: +lon.toFixed(6), lat: +lat.toFixed(6), t, exp: t + REP[type].ttl * 60000, by: devId, up: 0, gone: 0 };
+    if (this.api) {
+      try {
+        const j = await this.post({ action: "add", type, lon: rep.lon, lat: rep.lat });
+        const i = this.list.findIndex((x) => x.id === j.rep.id);
+        if (i >= 0) this.list[i] = j.rep; else this.list.push(j.rep);
+        if (j.merged) toast("C'era già: ho confermato la segnalazione");
+        this.render();
+        return;
+      } catch (e) { console.warn(e); toast(String(e.message) === "troppe" ? "Troppe segnalazioni in poco tempo" : "Invio non riuscito: salvata solo su questo telefono"); }
+    }
     if (this.fs) {
       try { await this.fs.addDoc(this.fs.col, rep); return; } catch (e) { console.warn(e); toast("Invio non riuscito: salvata solo su questo telefono"); }
     }
@@ -1480,6 +1560,10 @@ const Reports = {
   async vote(id, still) {
     const r = this.list.find((x) => x.id === id);
     if (!r) return;
+    if (this.api && !String(id).startsWith("l")) {
+      try { const j = await this.post({ action: "vote", id, still }); Object.assign(r, j.rep); this.render(); } catch (e) { console.warn(e); toast("Non riesco a inviare il voto"); }
+      return;
+    }
     if (this.fs && !String(id).startsWith("l")) {
       try {
         const f = this.fs;
@@ -1654,6 +1738,7 @@ function refreshNavAlerts() {
     }
     if (best != null) nv.alertItems.push({ key: "t" + inc.id, lon: inc.lon, lat: inc.lat, e: inc.e, label: inc.label + (inc.delay > 60 ? ` · +${fmtDur(inc.delay)}` : ""), say: inc.say, along: best, closed: inc.cat === 8, incId: inc.id });
   }
+  if (state.mode === "car") for (const z of ztlOnRoute(r)) nv.alertItems.push({ key: "z" + z.id, lon: z.lon, lat: z.lat, e: "🚫", label: "ZTL " + (z.name || ""), say: `zona a traffico limitato${z.name ? " " + z.name : ""}`, along: z.along, closed: false, ztl: true });
   nv.alertRoute = r;
   nv.alertN = Incidents.list.length + Cameras.list.length + Reports.list.length;
 }
@@ -1670,14 +1755,14 @@ function navAlerts() {
     if (nv.route.live && !nv.sim) { speak(`Strada chiusa sul percorso tra ${voiceDist(closed.d)}. Cerco un'alternativa.`); nv.alerted[closed.key] = true; reroute(nv.lastPos); return; }
   }
   const warnAt = state.mode === "car" ? (nv.lastPos && (nv.lastPos.speed || 0) > 25 ? 1000 : 600) : 150;
-  const a = ahead.find((x) => x.d < (x.closed ? 2500 : warnAt));
+  const a = ahead.find((x) => x.d < (x.closed ? 2500 : x.ztl ? Math.max(warnAt, 900) : warnAt));
   const box = $("#navAlert");
   if (a) {
     const kmh = nv.lastPos && nv.lastPos.speed != null ? nv.lastPos.speed * 3.6 : 0;
     const fast = a.max && kmh > a.max + 4;
     box.innerHTML = `<span class="al-ico">${a.e}</span><span>${esc(a.label)}${fast ? ` · <b>rallenta</b>` : ""}</span><span style="margin-left:auto;color:var(--muted)">${a.d > 0 ? fmtDist(a.d) : "qui"}</span>`;
     box.classList.remove("hidden");
-    box.classList.toggle("danger", !!(fast || a.closed));
+    box.classList.toggle("danger", !!(fast || a.closed || a.ztl));
     if (!nv.alerted[a.key] && a.d > 0) {
       nv.alerted[a.key] = true;
       setTimeout(() => speak(`Attenzione, ${a.say} tra ${voiceDist(a.d)}`, false), 1200);
@@ -1747,6 +1832,7 @@ $("#layersBtn").onclick = () => {
          ["satellite", "Satellite", "linear-gradient(135deg,#3d5a3a 0 35%,#6b7b4f 35% 60%,#8a7f68 60%)"]]
         .map(([id, n, bg]) => `<button class="style-opt ${settings.style === id ? "on" : ""}" data-style="${id}"><div class="sw" style="background:${bg}"></div>${n}</button>`).join("")}
     </div>
+    <label class="switch-row"><span>Scura di notte e in galleria<small>Con lo stile Standard la mappa diventa scura da sola al tramonto</small></span><span class="switch"><input type="checkbox" data-set="autoNight" ${settings.autoNight ? "checked" : ""}><i></i></span></label>
     <label class="switch-row"><span>Traffico in tempo reale<small>${key ? `<span class="tr-leg"><i style="background:#34a853"></i>scorrevole <i style="background:#fbbc04"></i>un po' di traffico <i style="background:#ea4335"></i>tanto traffico</span>` : "Richiede una chiave TomTom gratuita (menu ☰)"}</small></span><span class="switch"><input type="checkbox" data-set="traffic" ${settings.traffic && key ? "checked" : ""} ${key ? "" : "disabled"}><i></i></span></label>
     <label class="switch-row"><span>Segnalazioni<small>Polizia, incidenti, pericoli…</small></span><span class="switch"><input type="checkbox" data-set="reports" ${settings.reports ? "checked" : ""}><i></i></span></label>
     <label class="switch-row"><span>Pericoli e strade chiuse<small>${key ? "Incidenti, lavori, veicoli fermi, nebbia, ghiaccio (TomTom, automatico)" : "Richiede la chiave TomTom"}</small></span><span class="switch"><input type="checkbox" data-set="hazards" ${settings.hazards && key ? "checked" : ""} ${key ? "" : "disabled"}><i></i></span></label>
@@ -1757,7 +1843,7 @@ $("#modal").addEventListener("change", (e) => {
   const s = e.target.dataset.set;
   if (!s) return;
   settings[s] = e.target.checked; saveSettings();
-  if (s === "traffic") applyStyle(settings.style);
+  if (s === "traffic" || s === "autoNight") applyStyle(settings.style);
   if (s === "reports") Reports.render();
   if (s === "cameras" && !settings.cameras) clearCameras();
   if (s === "cameras" && settings.cameras) map.fire("moveend");
@@ -1790,7 +1876,11 @@ function openSettings() {
     <div class="section-t">Percorsi in auto</div>
     ${avoidSwitches()}
     <div class="section-t">Segnalazioni</div>
-    <p style="margin-top:0">${Reports.shared ? "✅ Condivise con tutti gli utenti (Firebase collegato)." : "Ora restano solo su questo telefono. Per condividerle con tutti collega Firebase seguendo mappa/SETUP.md."}</p>
+    <p style="margin-top:0">${Reports.shared ? "✅ Condivise con tutti gli utenti di Giro Mappe: polizia, incidenti e autovelox mobili segnalati dagli altri li vedi anche tu." : "Ora restano solo su questo telefono: il server delle segnalazioni non risponde."}</p>
+    <div class="section-t">La tua auto</div>
+    <div class="fuel-opts">${Object.entries(FUEL_NAMES).map(([k, n]) => `<button class="chip ${settings.fuel === k ? "on" : ""}" data-fuel="${k}">${n}</button>`).join("")}</div>
+    <label class="field"><span>${settings.fuel === "e" ? "Consumo (kWh ogni 100 km)" : "Consumo (km con un litro" + (settings.fuel === "m" ? "/kg" : "") + ")"}</span><input type="number" inputmode="decimal" id="kmplInput" min="1" max="60" step="0.5" value="${settings.fuel === "e" ? (settings.kwh100 || 17) : settings.kmpl}"></label>
+    <p style="margin-top:0;font-size:12px">Serve per stimare quanto spendi a viaggio e per i prezzi dei distributori.</p>
     <div class="section-t">Luoghi salvati</div>
     <div class="row wrap">
       ${pl.casa ? `<button class="btn small" data-clear-place="casa">Rimuovi Casa</button>` : ""}
@@ -1799,6 +1889,13 @@ function openSettings() {
     </div>
     <p style="margin-top:18px;font-size:12px">Giro Mappe · dati © OpenStreetMap · mappe OpenFreeMap · percorsi OSRM · ricerca Photon${key ? " · traffico TomTom" : ""}</p>
     <button class="btn" style="width:100%" data-close>Chiudi</button>`);
+  $("#kmplInput").onchange = (e) => {
+    const v = parseFloat(String(e.target.value).replace(",", "."));
+    if (!(v > 0 && v < 100)) return;
+    if (settings.fuel === "e") settings.kwh100 = v; else settings.kmpl = v;
+    saveSettings(); if (state.view === "route") renderSheet();
+  };
+  document.querySelectorAll("[data-fuel]").forEach((b) => b.onclick = () => { settings.fuel = b.dataset.fuel; saveSettings(); fuelNat = null; openSettings(); if (state.view === "route") renderSheet(); });
   $("#ttSave").onclick = async () => {
     const v = $("#ttKeyInput").value.trim();
     if (v) {
@@ -1881,6 +1978,13 @@ function listHTML() {
     : L.error ? `<div class="sh-sub" style="padding:12px 0;color:var(--red)">${esc(L.error)}</div>`
     : !L.items.length ? `<div class="sh-sub" style="padding:12px 0">Nessun risultato qui vicino.</div>`
     : L.items.map((p, i) => {
+      if (p.price != null) {
+        const where = L.kind === "along" ? (p.off != null ? (p.off < 150 ? "sul percorso" : fmtDist(p.off) + " dal percorso") : "") : here ? fmtDist(haversine(here, [p.lon, p.lat])) : p.dist != null ? fmtDist(p.dist) : "";
+        return `<button class="list-item" data-act="list-pick" data-i="${i}">
+          <span class="res-ico emo">${p.e}</span>
+          <span class="res-txt"><div class="res-name">${esc(p.name)}${i === L.cheapest ? ' <span class="cheap">Più economico</span>' : ""}</div><div class="res-sub">${esc(p.sub)}</div></span>
+          <span class="res-dist price"><b>${p.price.toLocaleString("it-IT", { minimumFractionDigits: 3 })} €</b><small>${esc(p.selfTxt)}${where ? " · " + esc(where) : ""}</small></span></button>`;
+      }
       const extra = L.kind === "along" ? (p.detour != null ? (p.detour < 60 ? "sul percorso" : `+${fmtDur(p.detour)}`) : "")
         : L.kind === "park" ? fmtDist(haversine([state.dest.lon, state.dest.lat], [p.lon, p.lat])) + " a piedi"
         : here ? fmtDist(haversine(here, [p.lon, p.lat])) : p.dist != null ? fmtDist(p.dist) : "";
@@ -1922,10 +2026,20 @@ async function openCategory(cat, kind) {
   const L = state.list;
   try {
     let items;
-    if (kind === "along") { const r = state.routes[state.sel]; items = r ? await ttAlongRoute(cat, r.coords) : []; }
+    let fr = null;
+    if (cat.id === "benzina" && fuelApiOn()) {
+      try { fr = kind === "along" ? await fuelAlong((state.routes[state.sel] || {}).coords || []) : await fuelNear(center, 5); }
+      catch (e) { console.warn("Prezzi carburante non disponibili, uso TomTom", e); }
+    }
+    if (fr) {
+      items = fr.items;
+      L.sub = `Prezzi ${fr.name} self del Ministero${fr.date ? " · dati del " + fr.date.split("-").reverse().join("/") : ""}`;
+      L.title = kind === "along" ? `${fr.name} lungo il percorso` : `${fr.name}: i più economici vicino a te`;
+    } else if (kind === "along") { const r = state.routes[state.sel]; items = r ? await ttAlongRoute(cat, r.coords) : []; }
     else items = await ttNearby(cat, center, kind === "park" ? 1000 : 4000);
     if (state.list !== L) return;
     L.items = items;
+    if (items.length && items[0].price != null) L.cheapest = 0;
   } catch (e) { if (state.list !== L) return; L.error = "Ricerca non disponibile ora: controlla la connessione."; }
   L.loading = false;
   renderSheet();
@@ -1966,11 +2080,14 @@ async function openNavList() {
   openModal(`<h2>${esc(L.title)}</h2><p>Cerco lungo il percorso…</p>`);
   try {
     const nv = state.nav;
-    L.items = await ttAlongRoute(L.cat, nv.route.coords.slice(nv.idx));
+    let fr = null;
+    if (L.cat.id === "benzina" && fuelApiOn()) { try { fr = await fuelAlong(nv.route.coords.slice(nv.idx)); } catch (e) { console.warn(e); } }
+    if (fr) { L.items = fr.items; L.title = `${fr.name} lungo il percorso`; }
+    else L.items = await ttAlongRoute(L.cat, nv.route.coords.slice(nv.idx));
   } catch (e) { L.error = "Ricerca non disponibile ora."; }
   if (state.list !== L) return;
   openModal(`<h2>${esc(L.title)}</h2><p>${L.error ? esc(L.error) : L.items.length ? "Tocca per aggiungerla come tappa" : "Nessun risultato lungo il percorso."}</p>
-    ${L.items.map((p, i) => `<button class="list-item" data-list-pick="${i}"><span class="res-ico emo">${p.e}</span><span class="res-txt"><div class="res-name">${esc(p.name)}</div><div class="res-sub">${esc(p.sub)}</div></span><span class="res-dist">${p.detour != null ? (p.detour < 60 ? "sul percorso" : "+" + fmtDur(p.detour)) : ""}</span></button>`).join("")}
+    ${L.items.map((p, i) => `<button class="list-item" data-list-pick="${i}"><span class="res-ico emo">${p.e}</span><span class="res-txt"><div class="res-name">${esc(p.name)}</div><div class="res-sub">${esc(p.sub)}</div></span><span class="res-dist">${p.price != null ? `<b>${p.price.toLocaleString("it-IT", { minimumFractionDigits: 3 })} €</b>` : p.detour != null ? (p.detour < 60 ? "sul percorso" : "+" + fmtDur(p.detour)) : ""}</span></button>`).join("")}
     <button class="btn" style="width:100%;margin-top:10px" data-close>Chiudi</button>`);
 }
 function openViaPicker() {
@@ -2108,6 +2225,7 @@ function afterRender(v) {
   if (v !== "list") clearListMarkers();
   if (v === "home") homeEtas();
   if (v === "place" && state.place) fillWeather(state.place.lon, state.place.lat, new Date(), "Adesso");
+  if (v === "route" && state.mode === "car") { ztlRouteCheck(); ensureFuelPrice(); }
   if (v === "route" && state.routes.length && state.dest) {
     const r = state.routes[state.sel];
     const arr = new Date(Date.now() + r.duration * 1000);
@@ -2180,7 +2298,7 @@ async function voiceCommand(raw) {
     return;
   }
   // un indirizzo o un luogo
-  const q = t.replace(/^(portami|vai|andiamo|naviga|guidami|accompagnami|voglio andare|devo andare|fammi andare)\s*(verso|fino|in|a|al|alla|allo|ai|alle|all'|da|dal|dalla)?\s*/, "").trim();
+  const q = t.replace(/^(portami|vai|andiamo|naviga|guidami|accompagnami|voglio andare|devo andare|fammi andare)\s*(verso|fino a|fino al|alla|allo|alle|all'|al|ai|a|in|dalla|dal|da)?\s+/, "").replace(/^(verso|fino a|alla|allo|alle|all'|al|ai|a|in|dalla|dal|da)$/, "").trim();
   if (!q) return;
   searchInput.value = q;
   $("#searchClear").classList.remove("hidden");
@@ -2207,8 +2325,14 @@ async function updateNowWeather(force) {
   if (!force && WXNOW.data && Date.now() - WXNOW.t < 10 * 60000 && haversine(WXNOW.at, p) < 5000) return;
   WXNOW.busy = true;
   try {
-    const j = await fetchJSON(`https://api.open-meteo.com/v1/forecast?latitude=${p[1].toFixed(3)}&longitude=${p[0].toFixed(3)}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day,relative_humidity_2m&hourly=temperature_2m,precipitation_probability,weather_code&forecast_days=2&timezone=auto`, { timeout: 8000 });
+    const j = await fetchJSON(`https://api.open-meteo.com/v1/forecast?latitude=${p[1].toFixed(3)}&longitude=${p[0].toFixed(3)}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day,relative_humidity_2m&hourly=temperature_2m,precipitation_probability,weather_code&daily=sunrise,sunset&forecast_days=2&timezone=auto`, { timeout: 8000 });
     WXNOW.data = j; WXNOW.at = p; WXNOW.t = Date.now();
+    // alba e tramonto (ora locale del posto → istante vero)
+    if (j.daily && j.daily.sunrise && j.daily.sunrise[0]) {
+      const off = (j.utc_offset_seconds || 0) * 1000;
+      SUN = { rise: new Date(Date.parse(j.daily.sunrise[0] + ":00Z") - off), set: new Date(Date.parse(j.daily.sunset[0] + ":00Z") - off) };
+      refreshStyle();
+    }
     const c = j.current;
     wxChip.innerHTML = `<span class="emo">${wxIcon(c.weather_code, c.is_day)}</span><b>${Math.round(c.temperature_2m)}°</b>`;
     wxChip.classList.remove("hidden");
@@ -2333,6 +2457,195 @@ function speedLimitUpdate(pos) {
   } else SL.overSince = 0;
 }
 function speedLimitReset() { SL.cur = null; SL.cand = null; SL.said = {}; SL.overSince = 0; limitSign.classList.add("hidden"); limitSign.classList.remove("blink"); }
+
+/* ---------- Carburante: prezzi ufficiali (Ministero) e costo del viaggio ---------- */
+const FUEL_NAMES = { b: "Benzina", g: "Diesel", l: "GPL", m: "Metano", e: "Elettrica" };
+const FUEL_API = { b: "b", g: "g", l: "l", m: "m" };
+const FUEL_DEFAULT = { b: 1.80, g: 1.70, l: 0.72, m: 1.45, e: 0.55 };
+let fuelNat = LS.get("gm.fuelNat", null);
+const apiBase = () => ((window.GIRO_MAPPE && window.GIRO_MAPPE.api) || "").replace(/\/$/, "");
+const fuelApiOn = () => !!apiBase() && !!FUEL_API[settings.fuel];
+const titleCase = (t) => String(t || "").toLowerCase().replace(/(^|[\s'’.-])(\p{L})/gu, (m, a, c) => a + c.toUpperCase());
+const eur = (x) => x.toLocaleString("it-IT", { style: "currency", currency: "EUR", minimumFractionDigits: x < 10 ? 2 : 0, maximumFractionDigits: x < 10 ? 2 : 0 });
+function fuelPrice() {
+  return fuelNat && fuelNat.fuel === settings.fuel && Date.now() - fuelNat.t < 24 * 3600000 ? fuelNat.price : FUEL_DEFAULT[settings.fuel] || 1.8;
+}
+function tripCostHTML(r) {
+  const km = r.distance / 1000;
+  const cost = settings.fuel === "e" ? km * (settings.kwh100 || 17) / 100 * fuelPrice() : km / (settings.kmpl || 15) * fuelPrice();
+  // pedaggio stimato: tariffa media autostradale italiana per le auto (circa 7,8 centesimi al km)
+  const toll = r.tollM ? r.tollM / 1000 * 0.078 : 0;
+  return `<div class="route-meta cost">💶 ≈ ${eur(cost)} di ${FUEL_NAMES[settings.fuel].toLowerCase()}${toll >= 0.5 ? ` + ~${eur(toll)} di pedaggio` : ""}</div>`;
+}
+function fuelItem(x) {
+  const brand = titleCase(x.brand), name = titleCase(x.name);
+  const price = x.self != null ? x.self : x.servito;
+  return { name: brand && brand !== "Pompe Bianche" ? brand : name || "Distributore", sub: [brand && name && !name.toLowerCase().includes(brand.toLowerCase()) ? name : "", titleCase(x.addr), titleCase(x.city)].filter(Boolean).join(", "),
+    price, selfTxt: x.self != null ? "self" : "servito", lon: x.lon, lat: x.lat, dist: x.dist, off: x.off, at: x.at, e: "⛽" };
+}
+async function fuelNear(center, rKm) {
+  const j = await fetchJSON(`${apiBase()}/api/benzina?lat=${center[1].toFixed(4)}&lon=${center[0].toFixed(4)}&r=${rKm}&fuel=${FUEL_API[settings.fuel]}`, { timeout: 30000 });
+  saveFuelNat(j);
+  return { items: j.list.map(fuelItem), name: FUEL_NAMES[settings.fuel], date: j.date };
+}
+async function fuelAlong(coords) {
+  const step = Math.max(1, Math.ceil(coords.length / 800));
+  const points = coords.filter((_, i) => i % step === 0 || i === coords.length - 1).map((c) => [+c[0].toFixed(5), +c[1].toFixed(5)]);
+  const r = await fetch(`${apiBase()}/api/benzina`, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ points, fuel: FUEL_API[settings.fuel] }) });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const j = await r.json();
+  saveFuelNat(j);
+  return { items: j.list.map(fuelItem), name: FUEL_NAMES[settings.fuel], date: j.date };
+}
+function saveFuelNat(j) {
+  const price = j.count >= 3 && j.avg ? j.avg : j.national;
+  if (!price) return;
+  fuelNat = { fuel: settings.fuel, price, t: Date.now() };
+  LS.set("gm.fuelNat", fuelNat);
+}
+async function ensureFuelPrice() {
+  if (!fuelApiOn() || ensureFuelPrice.busy) return;
+  if (fuelNat && fuelNat.fuel === settings.fuel && Date.now() - fuelNat.t < 12 * 3600000) return;
+  ensureFuelPrice.busy = true;
+  try {
+    const c = state.me ? [state.me.lon, state.me.lat] : biasPoint();
+    const j = await fetchJSON(`${apiBase()}/api/benzina?lat=${c[1].toFixed(3)}&lon=${c[0].toFixed(3)}&r=5&fuel=${FUEL_API[settings.fuel]}`, { timeout: 30000 });
+    saveFuelNat(j);
+    if (state.view === "route") renderSheet();
+  } catch (e) { console.warn("Prezzi carburante", e); }
+  finally { ensureFuelPrice.busy = false; }
+}
+
+/* ---------- ZTL (zone a traffico limitato, da OpenStreetMap) ---------- */
+const ZTL = { polys: [], center: null, busy: null, v: 0 };
+function ringsFromRelation(members) {
+  const segs = members.filter((m) => m.type === "way" && m.geometry && (m.role === "outer" || m.role === "")).map((m) => m.geometry.map((p) => [p.lon, p.lat]));
+  const rings = [];
+  const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7;
+  while (segs.length) {
+    let ring = segs.shift();
+    let grew = true;
+    while (!same(ring[0], ring[ring.length - 1]) && grew) {
+      grew = false;
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i], end = ring[ring.length - 1];
+        if (same(s[0], end)) ring = ring.concat(s.slice(1));
+        else if (same(s[s.length - 1], end)) ring = ring.concat(s.slice(0, -1).reverse());
+        else continue;
+        segs.splice(i, 1); grew = true; break;
+      }
+    }
+    if (ring.length > 3) rings.push(ring);
+  }
+  return rings;
+}
+async function loadZTL(center) {
+  if (ZTL.busy) return ZTL.busy;
+  ZTL.busy = (async () => {
+    const q = `[out:json][timeout:25];(way["boundary"="limited_traffic_zone"](around:15000,${center[1].toFixed(5)},${center[0].toFixed(5)});relation["boundary"="limited_traffic_zone"](around:15000,${center[1].toFixed(5)},${center[0].toFixed(5)}););out geom;`;
+    for (const host of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+      try {
+        const j = await fetchJSON(host, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" }, timeout: 30000 });
+        const seen = new Set(ZTL.polys.map((p) => p.id));
+        for (const el of j.elements || []) {
+          const id = el.type[0] + el.id;
+          if (seen.has(id)) continue;
+          const t = el.tags || {};
+          const rings = el.type === "way" ? (el.geometry ? [el.geometry.map((p) => [p.lon, p.lat])] : []) : ringsFromRelation(el.members || []);
+          if (!rings.length) continue;
+          const all = rings.flat();
+          ZTL.polys.push({ id, name: t.name || t["name:it"] || "", hours: t.opening_hours || t["motor_vehicle:conditional"] || t["access:conditional"] || t["description"] || "",
+            rings, bbox: [Math.min(...all.map((p) => p[0])), Math.min(...all.map((p) => p[1])), Math.max(...all.map((p) => p[0])), Math.max(...all.map((p) => p[1]))] });
+        }
+        ZTL.center = center; ZTL.v++;
+        drawZTL();
+        refreshNavAlerts();
+        break;
+      } catch (e) { console.warn("ZTL", host, e); }
+    }
+    ZTL.busy = null;
+  })();
+  return ZTL.busy;
+}
+function drawZTL() {
+  const src = map.getSource("ztl");
+  if (!src) return;
+  src.setData({ type: "FeatureCollection", features: ZTL.polys.map((z) => ({ type: "Feature", properties: { name: z.name }, geometry: { type: "Polygon", coordinates: z.rings.map((r) => (r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1]) ? r : r.concat([r[0]])) } })) });
+}
+map.on("style.load", () => {
+  map.addSource("ztl", { type: "geojson", data: EMPTY_FC });
+  const before = map.getLayer("route-alt-case") ? "route-alt-case" : undefined;
+  map.addLayer({ id: "ztl-fill", type: "fill", source: "ztl", minzoom: 11, paint: { "fill-color": "#d93025", "fill-opacity": 0.07 } }, before);
+  map.addLayer({ id: "ztl-line", type: "line", source: "ztl", minzoom: 11, paint: { "line-color": "#d93025", "line-width": 2, "line-opacity": 0.75, "line-dasharray": [2, 1.5] } }, before);
+  drawZTL();
+});
+map.on("moveend", () => {
+  if (map.getZoom() < 11) return;
+  const c = [map.getCenter().lng, map.getCenter().lat];
+  if (!ZTL.center || haversine(ZTL.center, c) > 10000) loadZTL(c);
+});
+function inRing(p, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > p[1]) !== (yj > p[1]) && p[0] < (xj - xi) * (p[1] - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+const inZTL = (z, p) => p[0] >= z.bbox[0] && p[0] <= z.bbox[2] && p[1] >= z.bbox[1] && p[1] <= z.bbox[3] && z.rings.some((r) => inRing(p, r));
+// dove il percorso entra in una ZTL (se parti già dentro non conta)
+function ztlOnRoute(r) {
+  if (!r || !ZTL.polys.length) return [];
+  if (r._ztlV === ZTL.v) return r._ztl;
+  const out = [];
+  for (const z of ZTL.polys) {
+    let prev = null;
+    for (let i = 0; i < r.coords.length; i++) {
+      const c = r.coords[i];
+      const ins = inZTL(z, c);
+      if (ins && prev === false) { out.push({ id: z.id, name: z.name, hours: z.hours, along: r.cum ? r.cum[i] : 0, lon: c[0], lat: c[1] }); break; }
+      prev = ins;
+    }
+  }
+  r._ztl = out.sort((a, b) => a.along - b.along); r._ztlV = ZTL.v;
+  return r._ztl;
+}
+function ztlRouteCheck() {
+  const el = $("#ztlWarn");
+  const r = state.routes[state.sel];
+  if (!el || !r) return;
+  const d = state.dest;
+  if (d && (!ZTL.center || haversine(ZTL.center, [d.lon, d.lat]) > 8000) && !ZTL.busy) { loadZTL([d.lon, d.lat]).then(() => { if (state.view === "route") ztlRouteCheck(); }); return; }
+  const z = ztlOnRoute(r)[0];
+  el.innerHTML = z ? `<div class="ztl-warn"><span class="emo">🚫</span><div><b>Il percorso entra nella ZTL${z.name ? " «" + esc(z.name) + "»" : ""}</b>
+    <small>${z.hours ? "Orari/regole: " + esc(z.hours.slice(0, 90)) : "Senza permesso rischi la multa: controlla orari e varchi."}</small>
+    <button class="btn small" data-act="park-dest">🅿️ Parcheggi fuori</button></div></div>` : "";
+}
+
+/* ---------- Corsie agli svincoli (TomTom) ---------- */
+const navLanesEl = (() => {
+  let el = document.getElementById("navLanes");
+  if (!el) { el = document.createElement("div"); el.id = "navLanes"; el.className = "nav-lanes hidden"; (document.getElementById("navBanner") || document.body).appendChild(el); }
+  return el;
+})();
+const DIR_ANG = { STRAIGHT: 0, SLIGHT_RIGHT: 45, RIGHT: 90, SHARP_RIGHT: 135, LEFT: -90, SLIGHT_LEFT: -45, SHARP_LEFT: -135, U_TURN: -180, U_TURN_LEFT: -180, U_TURN_RIGHT: 180 };
+function laneArrow(dir, color) {
+  const a = (DIR_ANG[dir] ?? 0) * Math.PI / 180;
+  const ex = 12 + 8 * Math.sin(a), ey = 12 - 8 * Math.cos(a);
+  const h1 = a + 2.5, h2 = a - 2.5; // punte della freccia
+  return `<path d="M12 22V12L${ex.toFixed(1)} ${ey.toFixed(1)}M${ex.toFixed(1)} ${ey.toFixed(1)}L${(ex + 4.5 * Math.sin(h1)).toFixed(1)} ${(ey - 4.5 * Math.cos(h1)).toFixed(1)}M${ex.toFixed(1)} ${ey.toFixed(1)}L${(ex + 4.5 * Math.sin(h2)).toFixed(1)} ${(ey - 4.5 * Math.cos(h2)).toFixed(1)}" stroke="${color}" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+}
+function navLanes(nv) {
+  const L = nv.route.lanes;
+  const sec = L && L.find((x) => x.a - nv.along < 600 && x.b > nv.along - 10 && x.lanes.some((l) => l.f));
+  if (!sec) { navLanesEl.classList.add("hidden"); nv.laneKey = null; return; }
+  const key = sec.a + ":" + sec.b;
+  if (nv.laneKey !== key) {
+    nv.laneKey = key;
+    navLanesEl.innerHTML = sec.lanes.map((l) => `<span class="lane ${l.f ? "on" : ""}"><svg viewBox="0 0 24 24">${l.d.filter((d) => d !== l.f).map((d) => laneArrow(d, l.f ? "rgba(255,255,255,.45)" : "rgba(255,255,255,.35)")).join("")}${l.f ? laneArrow(l.f, "#fff") : ""}</svg></span>`).join("");
+  }
+  navLanesEl.classList.remove("hidden");
+}
 
 /* ---------- Dov'è la mia auto: sticker sulla mappa e parcheggio automatico ---------- */
 const CAR_COLORS = ["#1a73e8", "#d93025", "#188038", "#f9ab00", "#202124", "#ffffff", "#9334e6"];
