@@ -1,8 +1,8 @@
 /* Giro Mappe — service worker: l'app si apre anche senza rete.
  * Mappe, ricerca e percorsi richiedono comunque la connessione. */
-const CACHE = "giro-mappe-v7";
+const CACHE = "giro-mappe-v8";
 const SHELL = [
-  "./", "index.html", "style.css?v=9", "app.js?v=9", "config.js", "manifest.webmanifest",
+  "./", "index.html", "style.css?v=10", "app.js?v=10", "config.js", "manifest.webmanifest",
   "vendor/maplibre-gl.js", "vendor/maplibre-gl.css",
   "icons/icon.svg", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
 ];

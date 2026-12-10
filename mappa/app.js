@@ -639,7 +639,8 @@ function routeHTML() {
     if (r.transit) list += transitDetailHTML(r);
     else list += `${state.mode === "car" && r.distance > 120000 ? longTripHTML(r) : ""}<div class="row"><button class="btn go" data-act="start">Avvia</button><button class="btn" data-act="sim" title="Prova il percorso senza muoverti">Simula</button></div>
       <div class="sh-sub" style="margin:10px 0 0;text-align:center">Arrivo previsto alle ${fmtClock(new Date(Date.now() + r.duration * 1000))}</div>
-      <div id="wxLine" class="wx-line center"></div>`;
+      <div id="wxLine" class="wx-line center"></div>
+      <div id="rwx" class="rwx"></div>`;
   }
   const nAv = avoidList().length;
   const smart = state.mode === "car" ? `
@@ -1413,6 +1414,8 @@ function navUpdate(pos) {
   if (settings.cameras && (!nv.lastCamFetch || haversine(nv.lastCamFetch, here) > 10000)) { nv.lastCamFetch = here; loadCameras(here); }
   // pericoli e strade chiuse lungo il percorso
   navIncidents(here);
+  // maltempo più avanti sul percorso
+  try { rwxNav(nv); } catch {}
   // ZTL della zona in cui stai guidando
   if (state.mode === "car" && !ZTL.busy && (!ZTL.center || haversine(ZTL.center, here) > 8000)) loadZTL(here);
   // traffico in tempo reale: cerco un percorso più veloce ogni 4 minuti
@@ -2262,7 +2265,132 @@ function afterRender(v) {
     const r = state.routes[state.sel];
     const arr = new Date(Date.now() + r.duration * 1000);
     fillWeather(state.dest.lon, state.dest.lat, arr, `All'arrivo (${fmtClock(arr)})`);
+    if (!r.transit) routeWeather(r); else rwxClear();
+  } else if (v !== "nav") { rwxClear(); RWX.busy = ""; }
+}
+
+/* ---------- Meteo sul percorso: previsioni nel punto e all'ora in cui ci passi ---------- */
+const RWX = { key: "", data: null, busy: "", markers: [] };
+const rwxKey = (r) => r && r.coords && r.coords.length ? `${r.coords.length}|${r.coords[0].join()}|${r.coords[r.coords.length - 1].join()}|${Math.round(r.distance)}` : "";
+// livello 0 = niente, 1 = attenzione, 2 = brutto, 3 = pericoloso
+function rwxLevel(h) {
+  const c = h.code, p = h.prec || 0;
+  if (c >= 95) return { lvl: 3, e: "⛈️", txt: "temporale", tip: "rallenta e tieni più distanza" };
+  if ((c >= 71 && c <= 77) || c === 85 || c === 86) return { lvl: 3, e: "❄️", txt: "neve", tip: "servono gomme invernali o catene" };
+  if ([56, 57, 66, 67].includes(c)) return { lvl: 3, e: "🧊", txt: "pioggia gelata", tip: "strada scivolosa, vai piano" };
+  if (h.temp != null && h.temp <= 1 && (p > 0 || c >= 51)) return { lvl: 3, e: "🧊", txt: "ghiaccio", tip: "strada scivolosa, vai piano" };
+  if (c === 45 || c === 48 || (h.vis != null && h.vis < 1000)) return { lvl: 2, e: "🌫️", txt: "nebbia", tip: "accendi i fendinebbia e tieni la distanza" };
+  if (c === 65 || c === 82 || p >= 4) return { lvl: 2, e: "🌧️", txt: "pioggia forte", tip: "rallenta, rischio aquaplaning" };
+  if (h.gust != null && h.gust >= 70) return { lvl: 2, e: "💨", txt: "vento forte", tip: "attenzione alle raffiche" };
+  if ([61, 63, 80, 81].includes(c) || p >= 0.5) return { lvl: 1, e: "🌧️", txt: "pioggia", tip: "strada bagnata" };
+  if (c >= 51 && c <= 55) return { lvl: 1, e: "🌦️", txt: "pioggerella", tip: "strada bagnata" };
+  if (h.gust != null && h.gust >= 50) return { lvl: 1, e: "💨", txt: "raffiche di vento", tip: "attenzione alle raffiche" };
+  if (h.temp != null && h.temp <= 1) return { lvl: 1, e: "🥶", txt: "possibile ghiaccio", tip: "attenzione nei tratti in ombra" };
+  return { lvl: 0, e: WMO(c)[0], txt: WMO(c)[1] || "", tip: "" };
+}
+async function routeWeather(r, opt = {}) {
+  const key = rwxKey(r);
+  if (!key || r.distance < 3000) { RWX.key = key; RWX.data = null; rwxRender(); return; }
+  const fresh = RWX.data && RWX.key === key && Date.now() - RWX.data.t < 10 * 60000;
+  if (fresh) { rwxRender(); return; }
+  if (RWX.busy === key) return;
+  RWX.busy = key;
+  rwxRender();
+  try {
+    const n = clamp(Math.ceil(r.distance / 8000), 2, 14);
+    const start = opt.start || Date.now(), dur = r.duration;
+    const pts = [];
+    for (let k = 0; k <= n; k++) {
+      const along = (k / n) * r.distance;
+      pts.push({ along, pt: pointAtAlong(r, along).pt, t: start + (along / r.distance) * dur * 1000 });
+    }
+    const lat = pts.map((p) => p.pt[1].toFixed(3)).join(","), lon = pts.map((p) => p.pt[0].toFixed(3)).join(",");
+    let j = await fetchJSON(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m,precipitation,precipitation_probability,weather_code,wind_gusts_10m,visibility&timeformat=unixtime&timezone=GMT&forecast_days=3`, { timeout: 10000 });
+    if (!Array.isArray(j)) j = [j];
+    pts.forEach((p, i) => {
+      const h = j[i] && j[i].hourly;
+      if (!h || !h.time) return;
+      let bi = 0, bd = Infinity;
+      h.time.forEach((t, x) => { const dd = Math.abs(t * 1000 - p.t); if (dd < bd) { bd = dd; bi = x; } });
+      const v = (a) => (a && a[bi] != null ? a[bi] : null);
+      p.w = { code: v(h.weather_code) ?? 0, temp: v(h.temperature_2m), prec: v(h.precipitation), pop: v(h.precipitation_probability), gust: v(h.wind_gusts_10m), vis: v(h.visibility) };
+      p.l = rwxLevel(p.w);
+    });
+    // tratti consecutivi con lo stesso maltempo
+    const sec = [];
+    pts.forEach((p, i) => {
+      if (!p.l || !p.l.lvl) return;
+      const last = sec[sec.length - 1];
+      const half = r.distance / n / 2;
+      if (last && last.txt === p.l.txt && last.lastI === i - 1) { last.to = Math.min(r.distance, p.along + half); last.lastI = i; last.toT = p.t; return; }
+      sec.push({ ...p.l, from: Math.max(0, p.along - half), to: Math.min(r.distance, p.along + half), fromT: p.t, toT: p.t, lastI: i, mid: p.pt, name: "" });
+    });
+    sec.forEach((s) => { s.mid = pointAtAlong(r, (s.from + s.to) / 2).pt; });
+    sec.sort((a, b) => a.from - b.from);
+    if (RWX.busy !== key) return;
+    RWX.key = key; RWX.data = { t: Date.now(), pts, sec, dist: r.distance };
+    rwxRender();
+    // nome del paese per i tratti più brutti
+    const worst = [...sec].sort((a, b) => b.lvl - a.lvl).slice(0, 2);
+    for (const s of worst) placeName(s.mid).then((nm) => { if (nm && RWX.data && RWX.data.sec.includes(s)) { s.name = nm; rwxRender(); } }).catch(() => {});
+  } catch { if (RWX.busy === key) { RWX.busy = ""; rwxRender(true); } }
+  finally { if (RWX.busy === key) RWX.busy = ""; }
+}
+function rwxClear() { RWX.markers.forEach((m) => m.remove()); RWX.markers = []; }
+const kmTxt = (m) => (m < 1000 ? "subito" : `km ${Math.round(m / 1000)}`);
+function rwxSecText(s, total) {
+  const where = s.from < 800 ? (s.to >= total - 800 ? "su tutto il percorso" : `fino al km ${Math.round(s.to / 1000)}`) : s.to >= total - 800 ? `dal km ${Math.round(s.from / 1000)} all'arrivo` : `dal km ${Math.round(s.from / 1000)} al ${Math.round(s.to / 1000)}`;
+  return `${where}${s.name ? ", zona " + s.name : ""} · verso le ${fmtClock(new Date(s.fromT))}`;
+}
+function rwxRender(failed) {
+  const el = $("#rwx");
+  const cur = state.nav ? state.nav.route : state.routes[state.sel];
+  const d = cur && !cur.transit && rwxKey(cur) === RWX.key ? RWX.data : null;
+  rwxClear();
+  if (state.view === "route" || state.nav) {
+    const passed = state.nav ? state.nav.along : -1;
+    if (d && d.sec) for (const s of d.sec) {
+      if (s.to < passed) continue;
+      const mk = document.createElement("div");
+      mk.className = "rwx-mk lvl" + s.lvl;
+      mk.innerHTML = `<span class="emo">${s.e}</span>`;
+      mk.title = s.txt;
+      RWX.markers.push(new maplibregl.Marker({ element: mk }).setLngLat(s.mid).addTo(map));
+    }
   }
+  if (!el) return;
+  if (!d) { el.innerHTML = failed ? "" : RWX.busy ? `<div class="rwx-load">Controllo il meteo lungo la strada…</div>` : ""; return; }
+  const strip = d.pts.slice(0, -1).map((p, i) => { const q = d.pts[i + 1], l = [p.l, q.l].filter(Boolean).sort((a, b) => b.lvl - a.lvl)[0]; return `<span class="rwx-seg lvl${l ? l.lvl : 0}"></span>`; }).join("");
+  const icons = d.pts.map((p, i) => p.l ? `<span class="rwx-ic" style="left:${(i / (d.pts.length - 1)) * 100}%">${p.l.lvl || i === 0 || i === d.pts.length - 1 ? p.l.e : ""}</span>` : "").join("");
+  const temps = d.pts.filter((p) => p.w && p.w.temp != null).map((p) => p.w.temp);
+  const tMin = temps.length ? Math.round(Math.min(...temps)) : null, tMax = temps.length ? Math.round(Math.max(...temps)) : null;
+  const tr = tMin == null ? "" : tMin === tMax ? `${tMin}°` : `${tMin}°–${tMax}°`;
+  const lines = d.sec.length
+    ? d.sec.slice(0, 3).map((s) => `<div class="rwx-row lvl${s.lvl}"><span class="emo">${s.e}</span><div><b>${esc(s.txt.charAt(0).toUpperCase() + s.txt.slice(1))}</b> ${esc(rwxSecText(s, d.dist))}${state.mode === "car" && s.tip ? `<small>${esc(s.tip.charAt(0).toUpperCase() + s.tip.slice(1))}</small>` : ""}</div></div>`).join("") + (d.sec.length > 3 ? `<div class="rwx-more">+${d.sec.length - 3} altri tratti</div>` : "")
+    : `<div class="rwx-row ok"><span class="emo">✅</span><div><b>Niente maltempo</b> lungo il percorso${tr ? ` · ${tr}` : ""}</div></div>`;
+  el.innerHTML = `<div class="rwx-head"><span>Meteo sul percorso</span>${d.sec.length && tr ? `<small>${tr}</small>` : ""}</div>
+    <div class="rwx-bar">${strip}${icons}</div><div class="rwx-ends"><small>Partenza</small><small>Arrivo</small></div>${lines}`;
+}
+// durante la guida: avviso a voce poco prima di entrare nel maltempo
+function rwxNav(nv) {
+  const r = nv.route;
+  if (rwxKey(r) !== RWX.key) { if (!RWX.busy && !nv.sim) routeWeather(r, { start: Date.now() - (r.duration - remainingTime(r, nv.along)) * 1000 }); return; }
+  const d = RWX.data;
+  if (!d) return;
+  const ahead = state.mode === "car" ? 6000 : 1500;
+  d.sec.forEach((s, i) => {
+    const k = "wx" + i + s.txt;
+    if (nv.alerted[k] || s.to < nv.along) return;
+    const dist = s.from - nv.along;
+    if (dist > ahead) return;
+    nv.alerted[k] = true;
+    if (nv.sim && i > 2) return;
+    const tra = dist < 300 ? "Qui" : `Tra ${voiceDist(dist)}`;
+    speak(`${tra}, ${s.txt}${s.name ? " verso " + s.name : ""}.${state.mode === "car" && s.tip ? " " + s.tip.charAt(0).toUpperCase() + s.tip.slice(1) + "." : ""}`, false);
+    toast(`${s.e} ${s.txt.charAt(0).toUpperCase() + s.txt.slice(1)} ${dist < 300 ? "adesso" : "tra " + fmtDist(dist)}`, 4500);
+  });
+  const passed = d.sec.filter((s) => s.to < nv.along).length;
+  if (passed !== (nv.rwxPassed || 0)) { nv.rwxPassed = passed; rwxRender(); }
 }
 
 /* ---------- condividi l'orario di arrivo ---------- */
@@ -3460,4 +3588,4 @@ setInterval(() => Reports.render(), 60000);
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 
 // per i test automatici
-window.__giro = { state, map, settings, Reports, snapToRoute, normOsrm, osrmText, voiceCommand, parkDetect, Incidents, Cameras, SL, WXNOW };
+window.__giro = { state, map, settings, Reports, snapToRoute, normOsrm, osrmText, voiceCommand, parkDetect, Incidents, Cameras, SL, WXNOW, RWX, stopNav };
